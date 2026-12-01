@@ -5,15 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.1] - 2026-12-02
 
-Round-trip content fidelity fixes uncovered by an end-to-end test against a
-real Confluence Cloud instance. Four classes of bug previously caused silent
-data loss or document corruption on the Markdown ↔ Confluence Storage Format
-path. All four are now fixed with regression tests.
+Patch release resolving the v0.1.0 Draw.io container rendering known issue, fixing
+Markdown ↔ Confluence round-trip content fidelity bugs, patching the AngleSharp
+advisory, and refreshing runtime, NuGet, and CI dependencies.
 
 ### Fixed
 
+- **Draw.io headless rendering now works reliably in the published Docker image
+  (resolves the v0.1.0 Known Issue).** `drawio-headless.sh` now places
+  Electron/Chromium flags (`--no-sandbox`, `--disable-gpu`,
+  `--disable-dev-shm-usage`) **after** drawio's export arguments and input path
+  (`"$@"`), preventing `commander.js` from mis-parsing them before `--export`
+  and exiting `0` with `Error: input file/directory not found`.
+  `DrawioRenderer` also enforces this argument ordering for custom `DRAWIO_CMD`
+  invocations. `doctor --renderers-only` now enforces all four renderers
+  (Mermaid, Draw.io, PlantUML, LaTeX) in the release smoke gate.
 - **Soft line breaks no longer drop their separator on upload.** A plain
   newline between two source lines inside a Markdown paragraph
   (`"published\nDocker image"`) used to render as `<p>publishedDocker image</p>`
@@ -26,26 +34,65 @@ path. All four are now fixed with regression tests.
   `]]>`, which used to terminate the surrounding CDATA section early and
   produce invalid XHTML that Confluence rejected. The escape splits the
   payload across two adjacent CDATA sections (`]]]]><![CDATA[>`) on upload;
-  the download path now resolves both placeholders so the Markdown comes back
-  byte-equivalent.
-- **Plain Markdown blockquotes round-trip as blockquotes, not as `[!NOTE]`
-  alerts.** `> Just a quote` previously became a Confluence `info` macro on
-  upload and round-tripped back as `> [!NOTE]\n> Just a quote` — the
-  semantics changed silently on every cycle. The upload path now emits a
+  the download path resolves split placeholders using a per-document random
+  nonce (`CDATA_PLACEHOLDER_<guid>_<index>`) so literal placeholder strings in
+  user code can never collide and trailing `]]>` payloads round-trip
+  byte-equivalently.
+- **Plain Markdown blockquotes (including empty `>`) round-trip as blockquotes,
+  not as `[!NOTE]` alerts.** `> Just a quote` previously became a Confluence
+  `info` macro on upload and round-tripped back as `> [!NOTE]\n> Just a quote`
+  — the semantics changed silently on every cycle. The upload path now emits a
   standard HTML `<blockquote>`, the download path converts it back to `> `
-  prefixed Markdown lines. The `--use-panel` flag still affects how explicit
-  GitHub/GitLab alerts render and no longer overloads onto plain quotes.
+  prefixed Markdown lines (preserving empty `<blockquote></blockquote>` as `>`).
+  The `--use-panel` flag still affects how explicit GitHub/GitLab alerts render
+  and no longer overloads onto plain quotes.
 - **Inline formatting inside link text survives the round-trip.** The download
   transform used `el.TextContent` for anchor bodies, which collapsed
   `[**bold**](url)` to `[bold](url)` — silent loss of the bold marker on the
   second download cycle. The transform now recurses into the anchor's
   children, preserving `<strong>`, `<em>`, and `<code>` inside link text.
+- **Table cells with embedded newlines stay on a single Markdown row on
+  download.** Internal whitespace inside downloaded `<td>`/`<th>` cells is
+  normalized so soft-broken table cells no longer split rows into prose.
 - **GitHub-style alerts now use Markdig's typed `AlertBlock` node directly.**
   The previous detector scanned the first inline for `[!TYPE]`, but
   `UseAdvancedExtensions()` already strips the marker line during parsing, so
   every `> [!NOTE]` actually fell through to the (then-incorrect) plain-quote
   fallback and happened to produce the right output by accident. Mapping
   `AlertBlock.Kind` directly is correct by construction.
+- **`MermaidRenderer` cleans up its per-run Puppeteer config temp file.** Each
+  render now writes a unique `puppeteer-config-<guid>.json` and deletes it in
+  `finally`, preventing temp-file leaks on failed or repeated renders.
+
+### Changed
+
+- **Refreshed Docker runtime toolchain and base images:** updated pinned
+  `.NET 10` SDK/ASP.NET base digests, bumped `@mermaid-js/mermaid-cli` to
+  `12.0.0`, and bumped `drawio-desktop` to `32.6.1`.
+- **Updated NuGet dependencies:** `AngleSharp` `1.11.0`, `System.CommandLine`
+  `2.0.8`, `Markdig` `1.2.0`, `YamlDotNet` `17.1.0`,
+  `Microsoft.Extensions.Hosting` / `Http` `10.0.8`, `FluentAssertions` `8.10.0`,
+  `Microsoft.NET.Test.Sdk` `18.5.1`, `coverlet.collector` & `coverlet.msbuild`
+  `10.0.0`.
+- **Updated GitHub Actions workflows** to Node 24-compatible major versions
+  (`actions/upload-artifact@v7`, `codecov/codecov-action@v6`,
+  `docker/build-push-action@v7`, `docker/metadata-action@v6`,
+  `docker/login-action@v4`, `docker/setup-qemu-action@v4`,
+  `actions/configure-pages@v6`, `actions/upload-pages-artifact@v5`,
+  `actions/deploy-pages@v5`, `peter-evans/create-pull-request@v8`).
+- **Build & test quality:** resolved all compiler/analyzer warnings (`CA1869`,
+  `CA1861`), removed dead code, and added unit tests for `DoctorCommand`
+  (raising line coverage to 92.08%).
+
+### Security
+
+- **Patched `AngleSharp` (`1.4.0` → `1.11.0`)**, resolving
+  [GHSA-pgww-w46g-26qg](https://github.com/advisories/GHSA-pgww-w46g-26qg)
+  (CVE-2026-54570).
+- *Note on `SixLabors.ImageSharp`:* intentionally held at `3.1.12` in `v0.1.1`
+  because `4.0.0` (and `3.2.0+`) enforces build-time proprietary license keys
+  (`sixlabors.lic`); migrating image resizing to a permissively licensed
+  alternative is tracked for `v0.2`.
 
 ## [0.1.0] - 2026-05-05
 
@@ -164,7 +211,7 @@ table before exiting with code `2`. No silent failures.
 
 ### Known Issues
 
-- **Draw.io rendering inside the published Docker image is unreliable in v0.1.0.** drawio-desktop is installed and the binary runs, but its container-headless behavior (Electron + Xvfb + dbus combo running as an unprivileged user) does not produce export output reliably. Symptom: `confluencesynkmd doctor` shows `[FAIL] Draw.io` with `Error: input file/directory not found`. The smoke gate built into the release workflow (`doctor --renderers-only`) deliberately skips drawio for this reason — it is reported as `[ OK ] Draw.io  (skipped under --renderers-only ...)`. **For v0.1.0, do not rely on automatic `--render-drawio` in the published image.** Mermaid, PlantUML, and LaTeX work correctly. Tracked for v0.1.1.
+- **Draw.io rendering inside the published Docker image is unreliable in v0.1.0 (fixed in v0.1.1).** drawio-desktop is installed and the binary runs, but its container-headless wrapper passed Electron flags before `--export`, causing `commander.js` to print `Error: input file/directory not found` and exit 0 without output. The smoke gate built into the v0.1.0 release workflow (`doctor --renderers-only`) deliberately skipped drawio for this reason. **Upgrade to v0.1.1 for working in-container `--render-drawio`.**
 
 ### Forward-only fix policy
 

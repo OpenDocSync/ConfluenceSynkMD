@@ -1,6 +1,6 @@
 # Docker Deployment
 
-The Docker image comes pre-packaged with .NET, Node.js, and mermaid-cli — providing a consistent, portable runtime environment.
+The Docker image comes pre-packaged with .NET, Node.js + mermaid-cli, drawio-desktop, PlantUML, and TeX Live + Ghostscript — providing a consistent, portable runtime environment.
 
 ---
 
@@ -27,7 +27,7 @@ The Docker image comes pre-packaged with .NET, Node.js, and mermaid-cli — prov
 The Dockerfile uses a **multi-stage build**:
 
 1. **Build stage** — .NET SDK compiles the application
-2. **Runtime stage** — Slim image with .NET runtime, Node.js 22, and mermaid-cli
+2. **Runtime stage** — .NET runtime with the full diagram toolchain (Node.js 22 + mermaid-cli, drawio-desktop + Xvfb, PlantUML + JRE, TeX Live + Ghostscript)
 
 ---
 

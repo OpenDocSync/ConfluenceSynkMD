@@ -58,3 +58,7 @@ site/
 
 # Environment secrets
 .env
+
+# Local build/coverage artifacts
+build.warnings.log
+coverage.cobertura.xml

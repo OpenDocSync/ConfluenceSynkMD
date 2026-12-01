@@ -81,4 +81,8 @@ graph TD
 
 ## Docker
 
-Das Docker-Image enthält standardmäßig Mermaid. Für andere Diagrammtypen erweitern Sie das Dockerfile.
+Das veröffentlichte Docker-Image (`ghcr.io/opendocsync/confluencesynkmd:0.1`) enthält alle vier Renderer vorinstalliert — Mermaid, Draw.io, PlantUML und LaTeX. Prüfung jederzeit möglich mit:
+
+```bash
+docker run --rm ghcr.io/opendocsync/confluencesynkmd:0.1 doctor --renderers-only
+```
