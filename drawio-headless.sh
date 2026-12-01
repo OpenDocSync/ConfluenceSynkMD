@@ -11,13 +11,15 @@
 #      `dbus-run-session` (from the dbus-x11 package) creates a private
 #      session bus for the duration of the wrapped command and tears it
 #      down on exit.
-#   3. Sandbox + GPU disabled. Both must appear BEFORE drawio's own CLI
-#      flags so Electron's main process consumes them before commander
-#      starts parsing the export options.
+#   3. Sandbox + GPU disabled. Electron/Chromium flags MUST appear AFTER
+#      drawio's own export arguments ("$@"). Placing them before "$@" causes
+#      drawio's commander.js CLI parser to mis-parse them before `--export`,
+#      falling into a code path that prints "Error: input file/directory not
+#      found" and exits 0 without writing the output file.
 
 exec dbus-run-session -- \
   /usr/bin/drawio \
+    "$@" \
     --no-sandbox \
     --disable-gpu \
-    --disable-dev-shm-usage \
-    "$@"
+    --disable-dev-shm-usage
