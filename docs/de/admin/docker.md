@@ -1,6 +1,6 @@
 # Docker-Deployment
 
-Das Docker-Image enthält .NET, Node.js und mermaid-cli — eine konsistente, portable Laufzeitumgebung.
+Das Docker-Image enthält .NET, Node.js + mermaid-cli, drawio-desktop, PlantUML sowie TeX Live + Ghostscript — eine konsistente, portable Laufzeitumgebung.
 
 ---
 

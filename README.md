@@ -83,7 +83,7 @@ That's it. The default `:0.1` image ships every renderer, so a Markdown file wit
 | Renderer | Engine | Preinstalled |
 |---|---|---|
 | Mermaid | mermaid-cli + Chromium (Puppeteer) | ✅ |
-| Draw.io | drawio-desktop (Electron, headless via Xvfb) | ⚠️ binary present; container-headless export unreliable in v0.1.0 (see [CHANGELOG Known Issues](CHANGELOG.md#known-issues); v0.1.1 follow-up) |
+| Draw.io | drawio-desktop (Electron, headless via Xvfb) | ✅ |
 | PlantUML | plantuml + JRE | ✅ |
 | LaTeX | TeX Live + Ghostscript (no ImageMagick) | ✅ |
 
@@ -106,7 +106,7 @@ dotnet run --project src/ConfluenceSynkMD -- init
 ### As a GitHub Action
 
 ```yaml
-- uses: OpenDocSync/ConfluenceSynkMD@v0.1.0
+- uses: OpenDocSync/ConfluenceSynkMD@v0.1.1
   with:
     subcommand: upload
     path: docs
@@ -250,7 +250,7 @@ These apply to every subcommand:
 
 ## Docker Usage
 
-The Docker image comes pre-packaged with .NET, Node.js, and mermaid-cli.
+The Docker image comes pre-packaged with .NET, Node.js + mermaid-cli, drawio-desktop, PlantUML, and TeX Live + Ghostscript.
 
 ### Build
 

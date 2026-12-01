@@ -124,9 +124,8 @@ Control the output format for all rendered diagrams:
 
 ## Docker
 
-The Docker image includes Mermaid by default. For other diagram types, extend the Dockerfile:
+The published Docker image (`ghcr.io/opendocsync/confluencesynkmd:0.1`) ships all four renderers preinstalled — Mermaid, Draw.io, PlantUML, and LaTeX. Verify them anytime with:
 
-```dockerfile
-# Example: Add PlantUML
-RUN apt-get update && apt-get install -y plantuml
+```bash
+docker run --rm ghcr.io/opendocsync/confluencesynkmd:0.1 doctor --renderers-only
 ```
