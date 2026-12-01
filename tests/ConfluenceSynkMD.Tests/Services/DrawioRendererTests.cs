@@ -78,4 +78,19 @@ public class DrawioRendererTests
             }
         }
     }
+
+    [Fact]
+    public void BuildDrawioArguments_PlacesElectronFlagsAfterExportArgsAndInputPath()
+    {
+        var args = DrawioRenderer.BuildDrawioArguments(
+            "-a drawio --no-sandbox --disable-gpu --disable-dev-shm-usage",
+            "png",
+            "/tmp/out.png",
+            "/tmp/in.drawio");
+
+        args.Should().ContainInOrder(
+            "-a", "drawio",
+            "--export", "--format", "png", "--output", "/tmp/out.png", "/tmp/in.drawio",
+            "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage");
+    }
 }

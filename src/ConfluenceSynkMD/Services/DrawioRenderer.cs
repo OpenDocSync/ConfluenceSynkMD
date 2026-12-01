@@ -65,19 +65,13 @@ public sealed class DrawioRenderer : IDiagramRenderer
             };
 
             // Forward any tokens from DRAWIO_CMD's args prefix (e.g. when an
-            // operator overrides the env var with a multi-token wrapper).
-            if (!string.IsNullOrEmpty(resolved.Value.ArgsPrefix))
-            {
-                foreach (var token in SplitTokens(resolved.Value.ArgsPrefix))
-                    psi.ArgumentList.Add(token);
-            }
-
-            psi.ArgumentList.Add("--export");
-            psi.ArgumentList.Add("--format");
-            psi.ArgumentList.Add(outputFormat);
-            psi.ArgumentList.Add("--output");
-            psi.ArgumentList.Add(outputFile);
-            psi.ArgumentList.Add(inputFile);
+            // operator overrides the env var with a multi-token wrapper such as
+            // "xvfb-run -a drawio --no-sandbox --disable-gpu"). Electron/Chromium
+            // flags must be appended AFTER drawio's export args and input path;
+            // placing them before --export causes commander.js to exit 0 with
+            // "Error: input file/directory not found".
+            foreach (var arg in BuildDrawioArguments(resolved.Value.ArgsPrefix, outputFormat, outputFile, inputFile))
+                psi.ArgumentList.Add(arg);
 
             _logger.Debug(
                 "Draw.io invocation: {FileName} {Args}",
@@ -196,6 +190,45 @@ public sealed class DrawioRenderer : IDiagramRenderer
         }
 
         return null;
+    }
+
+    private static readonly HashSet<string> TrailingElectronFlags = new(StringComparer.Ordinal)
+    {
+        "--no-sandbox",
+        "--disable-setuid-sandbox",
+        "--disable-gpu",
+        "--disable-dev-shm-usage",
+    };
+
+    internal static IReadOnlyList<string> BuildDrawioArguments(
+        string argsPrefix,
+        string outputFormat,
+        string outputFile,
+        string inputFile)
+    {
+        var args = new List<string>();
+        var trailing = new List<string>();
+
+        if (!string.IsNullOrEmpty(argsPrefix))
+        {
+            foreach (var token in SplitTokens(argsPrefix))
+            {
+                if (TrailingElectronFlags.Contains(token))
+                    trailing.Add(token);
+                else
+                    args.Add(token);
+            }
+        }
+
+        args.Add("--export");
+        args.Add("--format");
+        args.Add(outputFormat);
+        args.Add("--output");
+        args.Add(outputFile);
+        args.Add(inputFile);
+        args.AddRange(trailing);
+
+        return args;
     }
 
     private static IEnumerable<string> SplitTokens(string input)

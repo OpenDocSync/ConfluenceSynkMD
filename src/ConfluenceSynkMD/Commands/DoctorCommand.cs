@@ -21,8 +21,8 @@ namespace ConfluenceSynkMD.Commands;
 public sealed class DoctorCommand
 {
     private readonly IMermaidRenderer _mermaid;
-    private readonly DrawioRenderer _drawio;
-    private readonly PlantUmlRenderer _plantuml;
+    private readonly IDiagramRenderer _drawio;
+    private readonly IDiagramRenderer _plantuml;
     private readonly ILatexRenderer _latex;
     private readonly IConfluenceHealthCheck _healthCheck;
     private readonly TextWriter _stdout;
@@ -30,8 +30,8 @@ public sealed class DoctorCommand
 
     public DoctorCommand(
         IMermaidRenderer mermaid,
-        DrawioRenderer drawio,
-        PlantUmlRenderer plantuml,
+        IDiagramRenderer drawio,
+        IDiagramRenderer plantuml,
         ILatexRenderer latex,
         IConfluenceHealthCheck healthCheck,
         TextWriter stdout,
@@ -55,26 +55,8 @@ public sealed class DoctorCommand
         // which is all the helper actually checks.
         results.Add(await RunRendererCanaryAsync("Mermaid", async () =>
             (await _mermaid.RenderToPngAsync(MermaidCanary, ct)).PngBytes));
-
-        // Draw.io canary is excluded from the smoke gate (--renderers-only)
-        // for v0.1.0. drawio-desktop's container-headless behavior is
-        // unreliable in unprivileged-uid + no-systemd-bus environments
-        // (the published image), and gating the release on it blocked
-        // shipping during v0.1.0 prep. The renderer is still installed
-        // and works in user invocations like `confluencesynkmd upload`
-        // when drawio-desktop is reachable. Plain `doctor` (without
-        // --renderers-only) still exercises Draw.io so end users diagnosing
-        // their environment see the failure. Tracked for v0.1.1.
-        if (!renderersOnly)
-        {
-            results.Add(await RunRendererCanaryAsync("Draw.io", async () =>
-                (await _drawio.RenderAsync(DrawioCanary, "png", ct)).ImageBytes));
-        }
-        else
-        {
-            results.Add(("Draw.io", true, "skipped under --renderers-only (known v0.1.0 limitation; tracked for v0.1.1)"));
-        }
-
+        results.Add(await RunRendererCanaryAsync("Draw.io", async () =>
+            (await _drawio.RenderAsync(DrawioCanary, "png", ct)).ImageBytes));
         results.Add(await RunRendererCanaryAsync("PlantUML", async () =>
             (await _plantuml.RenderAsync(PlantumlCanary, "png", ct)).ImageBytes));
         results.Add(await RunRendererCanaryAsync("LaTeX", async () =>
