@@ -181,6 +181,12 @@ public sealed class InitCommand
         }
     }
 
+    private static readonly JsonSerializerOptions SerializerOptions = new()
+    {
+        WriteIndented = true,
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+    };
+
     private static string SerializeSettings(ConfluenceSettings s)
     {
         // Shape matches `ConfluenceSettings.SectionName` (= "Confluence") so
@@ -198,11 +204,6 @@ public sealed class InitCommand
                 s.ApiVersion,
             }
         };
-        var options = new JsonSerializerOptions
-        {
-            WriteIndented = true,
-            DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
-        };
-        return JsonSerializer.Serialize(payload, options);
+        return JsonSerializer.Serialize(payload, SerializerOptions);
     }
 }

@@ -36,6 +36,7 @@ public sealed class MermaidRenderer : IMermaidRenderer
 
         var inputFile = Path.Combine(tempDir, $"{hash}.mmd");
         var outputFile = Path.Combine(tempDir, $"{hash}.png");
+        var puppeteerConfig = Path.Combine(tempDir, $"puppeteer-config-{Guid.NewGuid():N}.json");
 
         try
         {
@@ -43,7 +44,6 @@ public sealed class MermaidRenderer : IMermaidRenderer
             await File.WriteAllTextAsync(inputFile, mermaidSource, ct);
 
             // Create puppeteer config (no-sandbox only when running in container)
-            var puppeteerConfig = Path.Combine(tempDir, "puppeteer-config.json");
             var puppeteerConfigJson = IsRunningInContainer()
                 ? """{"args": ["--no-sandbox", "--disable-setuid-sandbox"]}"""
                 : "{}";
@@ -99,6 +99,7 @@ public sealed class MermaidRenderer : IMermaidRenderer
         {
             TryDelete(inputFile);
             TryDelete(outputFile);
+            TryDelete(puppeteerConfig);
         }
     }
 

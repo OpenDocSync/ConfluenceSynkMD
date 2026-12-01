@@ -12,11 +12,21 @@ namespace ConfluenceSynkMD.Tests.Configuration;
 /// </summary>
 public class CliMigrationCheckTests
 {
+    private static readonly string[] UploadWithoutModeArgs = ["upload", "--path", "./docs", "--conf-space", "DEV"];
+    private static readonly string[] UnrecognizedModeArgs = ["--mode", "Sync", "--path", "./docs"];
+    private static readonly string[] ModeAtLaterPositionArgs = ["--path", "./docs", "--conf-space", "DEV", "--mode", "Upload"];
+    private static readonly string[] TrailingModeWithoutValueArgs = ["--path", "./docs", "--mode"];
+    private static readonly string[] SimpleModeUploadArgs = ["--mode", "Upload"];
+    private static readonly string[] UppercaseModeUploadArgs = ["--MODE", "Upload"];
+    private static readonly string[] LegacyLocalFlagArgs = ["upload", "--path", "./docs", "--local", "--conf-space", "DEV"];
+    private static readonly string[] UppercaseLocalFlagArgs = ["--LOCAL"];
+    private static readonly string[] EmptyEqualsModeArgs = ["--mode="];
+    private static readonly string[] LocalSubcommandArgs = ["local", "--path", "./docs", "--conf-space", "DEV"];
+
     [Fact]
     public void Returns_null_when_args_do_not_contain_mode_flag()
     {
-        var result = CliMigrationCheck.CheckLegacyModeFlag(
-            new[] { "upload", "--path", "./docs", "--conf-space", "DEV" });
+        var result = CliMigrationCheck.CheckLegacyModeFlag(UploadWithoutModeArgs);
 
         result.Should().BeNull();
     }
@@ -44,7 +54,7 @@ public class CliMigrationCheckTests
     public void Maps_legacy_mode_value_to_correct_subcommand(string modeValue, string expectedSubcommand)
     {
         var result = CliMigrationCheck.CheckLegacyModeFlag(
-            new[] { "--mode", modeValue, "--path", "./docs" });
+            ["--mode", modeValue, "--path", "./docs"]);
 
         result.Should().NotBeNull();
         result!.SuggestedSubcommand.Should().Be(expectedSubcommand);
@@ -55,8 +65,7 @@ public class CliMigrationCheckTests
     [Fact]
     public void Falls_back_to_placeholder_when_mode_value_is_unrecognized()
     {
-        var result = CliMigrationCheck.CheckLegacyModeFlag(
-            new[] { "--mode", "Sync", "--path", "./docs" });
+        var result = CliMigrationCheck.CheckLegacyModeFlag(UnrecognizedModeArgs);
 
         result.Should().NotBeNull();
         result!.SuggestedSubcommand.Should().Be("<upload|download|local>");
@@ -65,8 +74,7 @@ public class CliMigrationCheckTests
     [Fact]
     public void Detects_mode_flag_at_any_position_in_args()
     {
-        var result = CliMigrationCheck.CheckLegacyModeFlag(
-            new[] { "--path", "./docs", "--conf-space", "DEV", "--mode", "Upload" });
+        var result = CliMigrationCheck.CheckLegacyModeFlag(ModeAtLaterPositionArgs);
 
         result.Should().NotBeNull();
         result!.SuggestedSubcommand.Should().Be("upload");
@@ -75,8 +83,7 @@ public class CliMigrationCheckTests
     [Fact]
     public void Handles_mode_flag_at_end_of_args_without_value()
     {
-        var result = CliMigrationCheck.CheckLegacyModeFlag(
-            new[] { "--path", "./docs", "--mode" });
+        var result = CliMigrationCheck.CheckLegacyModeFlag(TrailingModeWithoutValueArgs);
 
         result.Should().NotBeNull();
         result!.SuggestedSubcommand.Should().Be("<upload|download|local>");
@@ -85,8 +92,7 @@ public class CliMigrationCheckTests
     [Fact]
     public void Migration_message_includes_the_full_invocation_template()
     {
-        var result = CliMigrationCheck.CheckLegacyModeFlag(
-            new[] { "--mode", "Upload" });
+        var result = CliMigrationCheck.CheckLegacyModeFlag(SimpleModeUploadArgs);
 
         result.Should().NotBeNull();
         result!.Message.Should().Contain("confluencesynkmd upload <other args...>");
@@ -95,8 +101,7 @@ public class CliMigrationCheckTests
     [Fact]
     public void Migration_message_inlines_the_migration_table_instead_of_pointing_at_CHANGELOG()
     {
-        var result = CliMigrationCheck.CheckLegacyModeFlag(
-            new[] { "--mode", "Upload" });
+        var result = CliMigrationCheck.CheckLegacyModeFlag(SimpleModeUploadArgs);
 
         result.Should().NotBeNull();
         // The earlier draft pointed at a CHANGELOG that didn't exist. The fix
@@ -112,8 +117,7 @@ public class CliMigrationCheckTests
     [Fact]
     public void Mode_flag_match_is_case_insensitive()
     {
-        var result = CliMigrationCheck.CheckLegacyModeFlag(
-            new[] { "--MODE", "Upload" });
+        var result = CliMigrationCheck.CheckLegacyModeFlag(UppercaseModeUploadArgs);
 
         result.Should().NotBeNull();
         result!.SuggestedSubcommand.Should().Be("upload");
@@ -128,7 +132,7 @@ public class CliMigrationCheckTests
     public void Detects_equals_form_of_mode_flag(string equalsArg, string expectedSubcommand)
     {
         var result = CliMigrationCheck.CheckLegacyModeFlag(
-            new[] { equalsArg, "--path", "./docs", "--conf-space", "DEV" });
+            [equalsArg, "--path", "./docs", "--conf-space", "DEV"]);
 
         result.Should().NotBeNull();
         result!.SuggestedSubcommand.Should().Be(expectedSubcommand);
@@ -141,7 +145,7 @@ public class CliMigrationCheckTests
     public void Detects_colon_form_of_mode_flag(string colonArg, string expectedSubcommand)
     {
         var result = CliMigrationCheck.CheckLegacyModeFlag(
-            new[] { colonArg, "--path", "./docs", "--conf-space", "DEV" });
+            [colonArg, "--path", "./docs", "--conf-space", "DEV"]);
 
         result.Should().NotBeNull();
         result!.SuggestedSubcommand.Should().Be(expectedSubcommand);
@@ -150,8 +154,7 @@ public class CliMigrationCheckTests
     [Fact]
     public void Detects_legacy_local_flag_and_suggests_local_subcommand()
     {
-        var result = CliMigrationCheck.CheckLegacyModeFlag(
-            new[] { "upload", "--path", "./docs", "--local", "--conf-space", "DEV" });
+        var result = CliMigrationCheck.CheckLegacyModeFlag(LegacyLocalFlagArgs);
 
         result.Should().NotBeNull();
         result!.SuggestedSubcommand.Should().Be("local");
@@ -162,8 +165,7 @@ public class CliMigrationCheckTests
     [Fact]
     public void Local_flag_match_is_case_insensitive()
     {
-        var result = CliMigrationCheck.CheckLegacyModeFlag(
-            new[] { "--LOCAL" });
+        var result = CliMigrationCheck.CheckLegacyModeFlag(UppercaseLocalFlagArgs);
 
         result.Should().NotBeNull();
         result!.SuggestedSubcommand.Should().Be("local");
@@ -173,8 +175,7 @@ public class CliMigrationCheckTests
     public void Equals_form_with_empty_value_falls_back_to_placeholder()
     {
         // `--mode=` with nothing after the equals.
-        var result = CliMigrationCheck.CheckLegacyModeFlag(
-            new[] { "--mode=" });
+        var result = CliMigrationCheck.CheckLegacyModeFlag(EmptyEqualsModeArgs);
 
         result.Should().NotBeNull();
         result!.SuggestedSubcommand.Should().Be("<upload|download|local>");
@@ -185,8 +186,7 @@ public class CliMigrationCheckTests
     {
         // The new `local` subcommand should NOT trigger a migration hint
         // even though the word "local" appears in args.
-        var result = CliMigrationCheck.CheckLegacyModeFlag(
-            new[] { "local", "--path", "./docs", "--conf-space", "DEV" });
+        var result = CliMigrationCheck.CheckLegacyModeFlag(LocalSubcommandArgs);
 
         result.Should().BeNull();
     }

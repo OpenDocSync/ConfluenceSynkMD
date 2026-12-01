@@ -78,11 +78,14 @@ public sealed partial class MarkdownTransformStep : IPipelineStep
         _logger.Debug("Transforming page '{Title}' ({Length} chars XHTML) → Markdown.",
             page.Title, storageValue.Length);
 
-        // Pre-extract CDATA blocks before AngleSharp parses (HTML5 parser doesn't support CDATA)
+        // Pre-extract CDATA blocks before AngleSharp parses (HTML5 parser doesn't support CDATA).
+        // A per-document nonce makes it impossible for user-typed strings like
+        // "CDATA_PLACEHOLDER_0" inside a code block to collide with parser placeholders.
+        var cdataNonce = Guid.NewGuid().ToString("N");
         var cdataBlocks = new Dictionary<string, string>();
         var preprocessed = CdataRegex().Replace(storageValue, match =>
         {
-            var key = $"CDATA_PLACEHOLDER_{cdataBlocks.Count}";
+            var key = $"CDATA_PLACEHOLDER_{cdataNonce}_{cdataBlocks.Count}";
             cdataBlocks[key] = match.Groups[1].Value;
             return key;
         });
@@ -245,7 +248,12 @@ public sealed partial class MarkdownTransformStep : IPipelineStep
                 var bqContent = new StringBuilder();
                 ConvertNode(el, bqContent, depth, referencedImages, cdataBlocks);
                 var bqText = bqContent.ToString().TrimEnd();
-                if (!string.IsNullOrEmpty(bqText))
+                if (string.IsNullOrEmpty(bqText))
+                {
+                    sb.AppendLine(">");
+                    sb.AppendLine();
+                }
+                else
                 {
                     foreach (var line in bqText.Split('\n'))
                     {
@@ -582,10 +590,9 @@ public sealed partial class MarkdownTransformStep : IPipelineStep
     [GeneratedRegex(@"<!\[CDATA\[(.*?)\]\]>", RegexOptions.Singleline)]
     private static partial Regex CdataRegex();
 
-    // Matches placeholders left in the DOM after CDATA pre-extraction. Used to
-    // resolve placeholders idempotently, even if a payload happens to contain
-    // a literal placeholder string elsewhere.
-    [GeneratedRegex(@"CDATA_PLACEHOLDER_\d+")]
+    // Matches nonce-scoped placeholders left in the DOM after CDATA pre-extraction.
+    // Used to resolve placeholders idempotently without colliding with literal user text.
+    [GeneratedRegex(@"CDATA_PLACEHOLDER_[0-9a-f]{32}_\d+")]
     private static partial Regex CdataPlaceholderRegex();
 
     // Collapses 3+ consecutive newlines to exactly 2 (one blank line)

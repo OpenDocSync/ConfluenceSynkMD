@@ -588,4 +588,45 @@ public sealed class MarkdownTransformStepTests
         rowLine!.Should().Contain("plain", "the second cell must remain on the same row as the first");
         rowLine.Should().Contain("cell with soft break", "internal whitespace collapses to a single space");
     }
+
+    [Fact]
+    public async Task TransformSingle_EmptyBlockquote_PreservesEmptyQuoteLine()
+    {
+        // Upload renders "> " as <blockquote></blockquote>. Download must emit
+        // an empty blockquote line (">") rather than silently dropping the quote.
+        var step = CreateStep();
+        var ctx = CreateContext();
+        ctx.ExtractedConfluencePages.Add(MakePage("<blockquote></blockquote>"));
+
+        await step.ExecuteAsync(ctx);
+
+        var content = ctx.TransformedDocuments[0].Content;
+        content.Split('\n').Select(l => l.TrimEnd('\r'))
+            .Should().Contain(">", "empty <blockquote> must round-trip as an empty blockquote line");
+    }
+
+    [Fact]
+    public async Task TransformSingle_CodeBlock_LiteralPlaceholderIndexZero_NotRewritten()
+    {
+        // Even when multiple CDATA blocks exist in the same page and user content
+        // contains literal "CDATA_PLACEHOLDER_0" or "CDATA_PLACEHOLDER_1", the
+        // per-document nonce prevents any collision with parser placeholders.
+        var step = CreateStep();
+        var ctx = CreateContext();
+        ctx.ExtractedConfluencePages.Add(MakePage(
+            "<ac:structured-macro ac:name=\"code\">" +
+            "<ac:parameter ac:name=\"language\">text</ac:parameter>" +
+            "<ac:plain-text-body><![CDATA[literal CDATA_PLACEHOLDER_0 and CDATA_PLACEHOLDER_1]]></ac:plain-text-body>" +
+            "</ac:structured-macro>" +
+            "<ac:structured-macro ac:name=\"code\">" +
+            "<ac:parameter ac:name=\"language\">text</ac:parameter>" +
+            "<ac:plain-text-body><![CDATA[second block body]]></ac:plain-text-body>" +
+            "</ac:structured-macro>"));
+
+        await step.ExecuteAsync(ctx);
+
+        var content = ctx.TransformedDocuments[0].Content;
+        content.Should().Contain("literal CDATA_PLACEHOLDER_0 and CDATA_PLACEHOLDER_1");
+        content.Should().Contain("second block body");
+    }
 }
