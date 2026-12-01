@@ -1,7 +1,7 @@
 # ──────────────────────────────────────────────────────────────────────────────
 # Stage 1: Build .NET application
 # ──────────────────────────────────────────────────────────────────────────────
-FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:0a506ab0c8aa077361af42f82569d364ab1b8741e967955d883e3f23683d473a AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:e362a8dbcd691522456da26a5198b8f3ca1d7641c95624fadc5e3e82678bd08a AS build
 WORKDIR /src
 
 # Copy solution and project files first (layer caching)
@@ -20,11 +20,11 @@ RUN dotnet publish src/ConfluenceSynkMD/ConfluenceSynkMD.csproj -c Release -o /a
 # LatexRenderer calls `gs -sDEVICE=pngalpha` directly), and drawio-desktop
 # (Electron app, runs headless via Xvfb-once started by the entrypoint).
 # ──────────────────────────────────────────────────────────────────────────────
-FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:52dcfb4225fda614c38ba5997a4ec72cbd5260a624125174416e547ff9eb9b8c AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:aec87aa74ddf129da573fa69f42f229a23c953a1c6fdecedea1aa6b1fe147d76 AS runtime
 
 ARG NODEJS_MAJOR=22
-ARG MERMAID_CLI_VERSION=11.12.0
-ARG DRAWIO_VERSION=29.7.9
+ARG MERMAID_CLI_VERSION=12.0.0
+ARG DRAWIO_VERSION=32.6.1
 ARG TARGETARCH
 
 # Dependabot tracks Docker base image updates (FROM).
