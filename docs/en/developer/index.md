@@ -8,7 +8,7 @@ Welcome to the ConfluenceSynkMD Developer Guide. This section is for contributor
 
 | Component | Technology |
 |---|---|
-| Runtime | .NET 10 |
+| Runtime | .NET 11 |
 | CLI Framework | `System.CommandLine` |
 | Markdown Parser | Markdig |
 | HTML Parser | AngleSharp (for XHTML → Markdown) |

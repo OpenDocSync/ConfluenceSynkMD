@@ -114,6 +114,20 @@ public class PipelineRunnerTests
     }
 
     [Fact]
+    public async Task RunAsync_Should_PropagateCancel_When_StepThrowsOperationCanceledException()
+    {
+        var step = Substitute.For<IPipelineStep>();
+        step.StepName.Returns("CancellableStep");
+        step.ExecuteAsync(Arg.Any<TranslationBatchContext>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new OperationCanceledException("Step cancelled"));
+
+        var context = CreateContext();
+        var act = () => _sut.RunAsync(new[] { step }, context);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
     public async Task RunAsync_Should_AccumulateResults_When_MultipleSteps()
     {
         var steps = new[]
@@ -154,6 +168,7 @@ public class PipelineRunnerTests
                 var ctx = callInfo.Arg<TranslationBatchContext>();
                 ctx.UnresolvedLinkFallbackCount = 2;
                 ctx.WebUiPageIdFallbackCount = 1;
+                ctx.WebUiPageIdFallbackSamples.Add("guide.md -> pageId=12345");
                 return PipelineResult.Success("Transform", 3, TimeSpan.FromMilliseconds(10));
             });
 

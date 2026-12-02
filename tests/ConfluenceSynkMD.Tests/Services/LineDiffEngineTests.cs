@@ -106,6 +106,36 @@ public sealed class LineDiffEngineTests
     }
 
     [Fact]
+    public void ComputeDiff_Should_EmitRemainingRemovals_When_LcsExhaustsNewLinesFirst()
+    {
+        var oldText = "h\na\nb\nc\nd\nt";
+        var newText = "h\nx\na\nb\nt";
+
+        var (lines, added, removed) = LineDiffEngine.ComputeDiff(oldText, newText, contextLines: 1);
+
+        added.Should().Be(1);
+        removed.Should().Be(2);
+        lines.Should().Contain(l => l.Kind == DiffLineKind.Added && l.Text == "x");
+        lines.Should().Contain(l => l.Kind == DiffLineKind.Removed && l.Text == "c");
+        lines.Should().Contain(l => l.Kind == DiffLineKind.Removed && l.Text == "d");
+    }
+
+    [Fact]
+    public void ComputeDiff_Should_FallbackToFullReplacement_When_MatrixExceedsThreshold()
+    {
+        var oldText = string.Join('\n', Enumerable.Range(1, 1500).Select(i => $"old-{i}"));
+        var newText = string.Join('\n', Enumerable.Range(1, 1500).Select(i => $"new-{i}"));
+
+        var (lines, added, removed) = LineDiffEngine.ComputeDiff(oldText, newText, contextLines: 1);
+
+        added.Should().Be(1500);
+        removed.Should().Be(1500);
+        lines.Should().HaveCount(3000);
+        lines[0].Kind.Should().Be(DiffLineKind.Removed);
+        lines[^1].Kind.Should().Be(DiffLineKind.Added);
+    }
+
+    [Fact]
     public void SyncPlan_Should_ExposeCountsAndItemProperties()
     {
         var items = new[]
@@ -124,8 +154,14 @@ public sealed class LineDiffEngineTests
         plan.UnchangedCount.Should().Be(1);
         plan.SkipCount.Should().Be(1);
         plan.Items[1].SourcePath.Should().Be("/b.md");
+        plan.Items[1].ExistingPageId.Should().Be("2");
         plan.Items[1].CurrentVersion.Should().Be(3);
         plan.Items[0].AttachmentCount.Should().Be(1);
         plan.Items[0].DiffLines.Should().BeEmpty();
+
+        var options = new SyncOptions(SyncMode.Upload, "/docs", "DOCS", LocalOnly: true, LogLevel: "debug", DryRun: true);
+        options.LocalOnly.Should().BeTrue();
+        options.LogLevel.Should().Be("debug");
+        options.DryRun.Should().BeTrue();
     }
 }

@@ -8,7 +8,7 @@ Willkommen im ConfluenceSynkMD Admin-Handbuch. Dieser Bereich deckt Installation
 
 | Option | Geeignet für | Voraussetzungen |
 |---|---|---|
-| **Lokal (.NET SDK)** | Entwicklung, Tests | .NET 10 SDK, Node.js 22+ |
+| **Lokal (.NET SDK)** | Entwicklung, Tests | .NET 11 SDK, Node.js 22+ |
 | **Docker** | Produktion, CI/CD | Docker |
 | **CI-Pipeline** | Automatisierte Sync | GitHub Actions |
 

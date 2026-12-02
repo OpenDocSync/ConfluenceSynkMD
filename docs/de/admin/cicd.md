@@ -27,7 +27,7 @@ jobs:
       - name: .NET einrichten
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: '11.0.x'
 
       - name: Node.js einrichten
         uses: actions/setup-node@v4

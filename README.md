@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-blue?logo=materialformkdocs)](https://opendocsync.github.io/ConfluenceSynkMD/)
 
-**ConfluenceSynkMD** is a .NET 10 CLI tool for bidirectional synchronization of Markdown documentation with Atlassian Confluence Cloud. It converts Markdown into Confluence Storage Format (XHTML) for upload, and Confluence pages back into Markdown for download — preserving directory-based hierarchy, rendering diagrams, and optimizing images.
+**ConfluenceSynkMD** is a .NET 11 CLI tool for bidirectional synchronization of Markdown documentation with Atlassian Confluence Cloud. It converts Markdown into Confluence Storage Format (XHTML) for upload, and Confluence pages back into Markdown for download — preserving directory-based hierarchy, rendering diagrams, and optimizing images.
 
 ## Why ConfluenceSynkMD?
 
@@ -50,7 +50,7 @@ Full documentation is available at **[opendocsync.github.io/ConfluenceSynkMD](ht
 
 ## Prerequisites
 
-- **.NET 10 SDK** (to build and run locally)
+- **.NET 11 SDK** (to build and run locally)
 - **Node.js 22+** and **@mermaid-js/mermaid-cli** (for Mermaid rendering)
 - **Docker** (recommended for a consistent environment with all dependencies)
 
@@ -90,7 +90,7 @@ That's it. The default `:0.1` image ships every renderer, so a Markdown file wit
 ### Other ways to run
 
 ```bash
-# Build from source (.NET 10 SDK required)
+# Build from source (.NET 11 SDK required)
 git clone https://github.com/OpenDocSync/ConfluenceSynkMD.git
 cd ConfluenceSynkMD
 dotnet build

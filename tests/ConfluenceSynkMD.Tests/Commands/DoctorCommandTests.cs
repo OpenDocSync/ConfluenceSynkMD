@@ -171,6 +171,26 @@ public sealed class DoctorCommandTests
         output.Should().Contain("[SKIP]  LaTeX");
     }
 
+    [Fact]
+    public void ResolveProfile_Should_ReadEnvironmentVariable_When_ExplicitProfileIsNull()
+    {
+        var previous = Environment.GetEnvironmentVariable("CONFLUENCE_IMAGE_PROFILE");
+        try
+        {
+            Environment.SetEnvironmentVariable("CONFLUENCE_IMAGE_PROFILE", "standard");
+            DoctorCommand.ResolveProfile(null).Should().Be("standard");
+
+            DoctorCommand.ResolveProfile("full").Should().Be("full");
+
+            Environment.SetEnvironmentVariable("CONFLUENCE_IMAGE_PROFILE", null);
+            DoctorCommand.ResolveProfile(null).Should().Be("full");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CONFLUENCE_IMAGE_PROFILE", previous);
+        }
+    }
+
     private static (
         DoctorCommand Sut,
         IMermaidRenderer Mermaid,

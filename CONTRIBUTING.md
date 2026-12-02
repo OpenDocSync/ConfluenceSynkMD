@@ -19,7 +19,7 @@ Thank you for your interest in contributing! This guide will help you get starte
 
 ### Prerequisites
 
-- [.NET 10 SDK](https://dotnet.microsoft.com/download)
+- [.NET 11 SDK](https://dotnet.microsoft.com/download)
 - [Node.js 22+](https://nodejs.org/) (for Mermaid diagram rendering)
 - Optional: [Docker](https://www.docker.com/) for containerized testing
 
