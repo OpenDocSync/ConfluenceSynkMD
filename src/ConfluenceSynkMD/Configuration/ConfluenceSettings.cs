@@ -40,4 +40,17 @@ public sealed class ConfluenceSettings
 
     /// <summary>Custom HTTP headers to send with every API request (KEY=VALUE pairs).</summary>
     public Dictionary<string, string> CustomHeaders { get; set; } = new();
+
+    /// <summary>
+    /// Optional Kroki server base URL (e.g. "http://kroki:8000" or "https://kroki.io").
+    /// When set, diagram renderers (Mermaid, PlantUML, Draw.io) can render remotely
+    /// via Kroki instead of requiring local Chromium, Java, or Electron binaries.
+    /// </summary>
+    public string? KrokiUrl { get; set; }
+
+    /// <summary>
+    /// Optional path for structured JSON file logging (e.g. "logs/md2conf-.json").
+    /// Null/empty disables file logging (recommended for read-only containers).
+    /// </summary>
+    public string? LogFile { get; set; }
 }

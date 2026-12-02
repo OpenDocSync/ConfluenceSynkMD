@@ -23,6 +23,7 @@ public sealed class ConfluenceXhtmlTransformStep : IPipelineStep
     private readonly IDiagramRenderer _plantUmlRenderer;
     private readonly ILatexRenderer _latexRenderer;
     private readonly IImageOptimizer _imageOptimizer;
+    private readonly IKrokiDiagramRenderer? _krokiRenderer;
     private readonly ILogger _logger;
 
     public string StepName => "ConfluenceXhtmlTransform";
@@ -33,13 +34,15 @@ public sealed class ConfluenceXhtmlTransformStep : IPipelineStep
         IDiagramRenderer plantUmlRenderer,
         ILatexRenderer latexRenderer,
         IImageOptimizer imageOptimizer,
-        ILogger logger)
+        ILogger logger,
+        IKrokiDiagramRenderer? krokiRenderer = null)
     {
         _mermaidRenderer = mermaidRenderer;
         _drawioRenderer = drawioRenderer;
         _plantUmlRenderer = plantUmlRenderer;
         _latexRenderer = latexRenderer;
         _imageOptimizer = imageOptimizer;
+        _krokiRenderer = krokiRenderer;
         _logger = logger.ForContext<ConfluenceXhtmlTransformStep>();
         _pipeline = new MarkdownPipelineBuilder()
             .UseAdvancedExtensions()
@@ -51,18 +54,11 @@ public sealed class ConfluenceXhtmlTransformStep : IPipelineStep
             .Build();
     }
 
-    /// <summary>Cached context reference so TransformSingleAsync can access converter/layout options.</summary>
-    private TranslationBatchContext? _context;
-
-    /// <summary>Link resolver service created from the page title mapping (TKT-005).</summary>
-    private Services.ILinkResolver? _linkResolver;
-
     public async Task<PipelineResult> ExecuteAsync(TranslationBatchContext context, CancellationToken ct = default)
     {
-        _context = context;
         var (pageTitleMapping, pageIdMapping) = BuildPageMappings(context);
         var urlBuilder = new Services.ConfluenceUrlBuilder(context.ConverterOptions.WebUiLinkStrategy);
-        _linkResolver = new Services.LinkResolver(
+        var linkResolver = new Services.LinkResolver(
             pageTitleMapping,
             context.Options.ConfluenceSpaceKey,
             pageIdMapping,
@@ -95,7 +91,7 @@ public sealed class ConfluenceXhtmlTransformStep : IPipelineStep
 
             try
             {
-                var doc = await TransformSingleAsync(node, ct);
+                var doc = await TransformSingleAsync(node, context, linkResolver, ct);
                 context.TransformedDocuments.Add(doc);
                 successCount++;
             }
@@ -125,7 +121,11 @@ public sealed class ConfluenceXhtmlTransformStep : IPipelineStep
         return PipelineResult.Success(StepName, successCount, sw.Elapsed);
     }
 
-    private async Task<ConvertedDocument> TransformSingleAsync(DocumentNode node, CancellationToken ct)
+    private async Task<ConvertedDocument> TransformSingleAsync(
+        DocumentNode node,
+        TranslationBatchContext context,
+        Services.ILinkResolver linkResolver,
+        CancellationToken ct)
     {
         _logger.Debug("Transforming: {Path}", node.RelativePath);
 
@@ -137,32 +137,29 @@ public sealed class ConfluenceXhtmlTransformStep : IPipelineStep
         var renderer = new ConfluenceRenderer(writer);
 
         // Inject link resolver (TKT-005)
-        renderer.LinkResolver = _linkResolver;
+        renderer.LinkResolver = linkResolver;
         renderer.CurrentDocumentPath = NormalizeVirtualPath(node.RelativePath);
 
         // Pass converter and layout options to the renderer
-        if (_context is not null)
-        {
-            renderer.ConverterOptions = _context.ConverterOptions;
+        renderer.ConverterOptions = context.ConverterOptions;
 
-            // Per-document layout override from YAML frontmatter (coalesce with global defaults)
-            var layoutOverride = node.Metadata.LayoutOverride;
-            if (layoutOverride is not null)
+        // Per-document layout override from YAML frontmatter (coalesce with global defaults)
+        var layoutOverride = node.Metadata.LayoutOverride;
+        if (layoutOverride is not null)
+        {
+            var global = context.LayoutOptions;
+            renderer.LayoutOptions = new Configuration.LayoutOptions
             {
-                var global = _context.LayoutOptions;
-                renderer.LayoutOptions = new Configuration.LayoutOptions
-                {
-                    ImageAlignment = layoutOverride.ImageAlignment ?? global.ImageAlignment,
-                    ImageMaxWidth = layoutOverride.ImageMaxWidth ?? global.ImageMaxWidth,
-                    TableWidth = layoutOverride.TableWidth ?? global.TableWidth,
-                    TableDisplayMode = layoutOverride.TableDisplayMode ?? global.TableDisplayMode,
-                    ContentAlignment = layoutOverride.ContentAlignment ?? global.ContentAlignment,
-                };
-            }
-            else
-            {
-                renderer.LayoutOptions = _context.LayoutOptions;
-            }
+                ImageAlignment = layoutOverride.ImageAlignment ?? global.ImageAlignment,
+                ImageMaxWidth = layoutOverride.ImageMaxWidth ?? global.ImageMaxWidth,
+                TableWidth = layoutOverride.TableWidth ?? global.TableWidth,
+                TableDisplayMode = layoutOverride.TableDisplayMode ?? global.TableDisplayMode,
+                ContentAlignment = layoutOverride.ContentAlignment ?? global.ContentAlignment,
+            };
+        }
+        else
+        {
+            renderer.LayoutOptions = context.LayoutOptions;
         }
 
         // Render Markdown to Confluence XHTML with optional debug line markers
@@ -170,7 +167,7 @@ public sealed class ConfluenceXhtmlTransformStep : IPipelineStep
         {
             renderer.Render(markdownDoc);
         }
-        catch (Exception ex) when (_context?.ConverterOptions.DebugLineMarkers == true)
+        catch (Exception ex) when (context.ConverterOptions.DebugLineMarkers)
         {
             // Find the Markdig AST node closest to the error for source line traceability
             var lineInfo = "";
@@ -200,7 +197,7 @@ public sealed class ConfluenceXhtmlTransformStep : IPipelineStep
                     ?? GetNodeFileStem(node);
 
         // --title-prefix: prepend a prefix to all page titles
-        var titlePrefix = _context?.ConverterOptions.TitlePrefix;
+        var titlePrefix = context.ConverterOptions.TitlePrefix;
         if (!string.IsNullOrEmpty(titlePrefix))
         {
             title = titlePrefix + title;
@@ -216,30 +213,47 @@ public sealed class ConfluenceXhtmlTransformStep : IPipelineStep
             if (!File.Exists(absPath)) continue;
 
             var optimizedPath = await _imageOptimizer.OptimizeImageAsync(absPath, ct);
+            if (!string.Equals(optimizedPath, absPath, StringComparison.OrdinalIgnoreCase))
+            {
+                context.TrackTempFile(optimizedPath);
+            }
+
             var mimeType = GetMimeType(img.FileName);
             attachments.Add(new AttachmentInfo(img.FileName, optimizedPath, mimeType));
         }
 
+        var useKroki = _krokiRenderer?.IsConfigured == true;
+        var diagramFormat = context.ConverterOptions.DiagramOutputFormat;
+
         // Render Mermaid diagrams to PNG and add as attachments
-        await RenderDiagramsAsync(renderer.MermaidDiagrams, "Mermaid", title, attachments,
-            async (source, _ct) => await _mermaidRenderer.RenderToPngAsync(source, _ct), ct);
+        await RenderDiagramsAsync(renderer.MermaidDiagrams, "Mermaid", title, attachments, context,
+            useKroki
+                ? (source, token) => _krokiRenderer!.RenderAsync("mermaid", source, "png", token)
+                : async (source, token) =>
+                {
+                    var (pngBytes, _) = await _mermaidRenderer.RenderToPngAsync(source, token);
+                    return (pngBytes, "png");
+                }, ct);
 
         // Render Draw.io diagrams
-        var diagramFormat = _context?.ConverterOptions.DiagramOutputFormat ?? "png";
-        await RenderDiagramsAsync(renderer.DrawioDiagrams, "Draw.io", title, attachments,
-            async (source, _ct) => await _drawioRenderer.RenderAsync(source, diagramFormat, _ct), ct);
+        await RenderDiagramsAsync(renderer.DrawioDiagrams, "Draw.io", title, attachments, context,
+            useKroki
+                ? (source, token) => _krokiRenderer!.RenderAsync("diagramsnet", source, diagramFormat, token)
+                : (source, token) => _drawioRenderer.RenderAsync(source, diagramFormat, token), ct);
 
         // Render PlantUML diagrams
-        await RenderDiagramsAsync(renderer.PlantUmlDiagrams, "PlantUML", title, attachments,
-            async (source, _ct) => await _plantUmlRenderer.RenderAsync(source, diagramFormat, _ct), ct);
+        await RenderDiagramsAsync(renderer.PlantUmlDiagrams, "PlantUML", title, attachments, context,
+            useKroki
+                ? (source, token) => _krokiRenderer!.RenderAsync("plantuml", source, diagramFormat, token)
+                : (source, token) => _plantUmlRenderer.RenderAsync(source, diagramFormat, token), ct);
 
         // Render LaTeX formulas
-        await RenderDiagramsAsync(renderer.LatexFormulas, "LaTeX", title, attachments,
-            async (source, _ct) => await _latexRenderer.RenderAsync(source, _ct), ct);
+        await RenderDiagramsAsync(renderer.LatexFormulas, "LaTeX", title, attachments, context,
+            (source, token) => _latexRenderer.RenderAsync(source, token), ct);
 
         // --generated-by: per-doc override + template substitution → prepended info macro (Python parity)
         var generatedBy = node.Metadata.GeneratedBy
-                          ?? _context?.ConverterOptions.GeneratedBy;
+                          ?? context.ConverterOptions.GeneratedBy;
         if (!string.IsNullOrEmpty(generatedBy))
         {
             generatedBy = ApplyGeneratedByTemplate(generatedBy, node);
@@ -250,7 +264,7 @@ public sealed class ConfluenceXhtmlTransformStep : IPipelineStep
         }
 
         _logger.Debug("Transformed '{Title}' → {Length} chars XHTML, {Attachments} attachment(s).",
-        title, confluenceXhtml.Length, attachments.Count);
+            title, confluenceXhtml.Length, attachments.Count);
 
         return new ConvertedDocument(
             Title: title,
@@ -270,13 +284,14 @@ public sealed class ConfluenceXhtmlTransformStep : IPipelineStep
         List<(string FileName, string Source)> diagrams,
         string diagramType, string pageTitle,
         List<AttachmentInfo> attachments,
+        TranslationBatchContext context,
         Func<string, CancellationToken, Task<(byte[] ImageBytes, string Format)>> renderFunc,
         CancellationToken ct)
     {
         if (diagrams.Count == 0) return;
 
         _logger.Information("Rendering {Count} {Type} diagram(s) for '{Title}'.",
-        diagrams.Count, diagramType, pageTitle);
+            diagrams.Count, diagramType, pageTitle);
 
         var tempDir = Path.Combine(Path.GetTempPath(), $"ConfluenceSynkMD-{diagramType.ToLowerInvariant()}-out");
         Directory.CreateDirectory(tempDir);
@@ -286,21 +301,27 @@ public sealed class ConfluenceXhtmlTransformStep : IPipelineStep
             try
             {
                 var (imageBytes, format) = await renderFunc(source, ct);
-                var tempFile = Path.Combine(tempDir, fileName);
+                var tempFile = Path.Combine(tempDir, $"{Guid.NewGuid():N}-{fileName}");
                 await File.WriteAllBytesAsync(tempFile, imageBytes, ct);
+                context.TrackTempFile(tempFile);
 
                 var optimizedPath = await _imageOptimizer.OptimizeImageAsync(tempFile, ct);
+                if (!string.Equals(optimizedPath, tempFile, StringComparison.OrdinalIgnoreCase))
+                {
+                    context.TrackTempFile(optimizedPath);
+                }
+
                 var mimeType = $"image/{format}";
                 attachments.Add(new AttachmentInfo(fileName, optimizedPath, mimeType));
 
                 _logger.Debug("{Type} diagram '{File}' rendered ({Size} bytes).",
-                diagramType, fileName, imageBytes.Length);
+                    diagramType, fileName, imageBytes.Length);
             }
             catch (Exception ex)
             {
                 _logger.Warning(ex,
-                "Failed to render {Type} diagram '{File}'. It will appear as a broken image.",
-                diagramType, fileName);
+                    "Failed to render {Type} diagram '{File}'. It will appear as a broken image.",
+                    diagramType, fileName);
             }
         }
     }

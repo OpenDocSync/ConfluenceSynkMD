@@ -27,6 +27,7 @@ public sealed class DoctorCommand
     private readonly IConfluenceHealthCheck _healthCheck;
     private readonly TextWriter _stdout;
     private readonly ILogger _logger;
+    private readonly IKrokiDiagramRenderer? _kroki;
 
     public DoctorCommand(
         IMermaidRenderer mermaid,
@@ -35,7 +36,8 @@ public sealed class DoctorCommand
         ILatexRenderer latex,
         IConfluenceHealthCheck healthCheck,
         TextWriter stdout,
-        ILogger logger)
+        ILogger logger,
+        IKrokiDiagramRenderer? kroki = null)
     {
         _mermaid = mermaid;
         _drawio = drawio;
@@ -44,43 +46,96 @@ public sealed class DoctorCommand
         _healthCheck = healthCheck;
         _stdout = stdout;
         _logger = logger.ForContext<DoctorCommand>();
+        _kroki = kroki;
     }
 
-    public async Task<int> RunAsync(bool renderersOnly, CancellationToken ct = default)
-    {
-        var results = new List<(string Name, bool Ok, string? Detail)>();
+    public Task<int> RunAsync(bool renderersOnly, CancellationToken ct = default) =>
+        RunAsync(renderersOnly, profile: null, ct);
 
-        // Each renderer's public API has a slightly different shape; the
-        // canary lambdas adapt them all to "produce a non-empty byte[]"
-        // which is all the helper actually checks.
-        results.Add(await RunRendererCanaryAsync("Mermaid", async () =>
-            (await _mermaid.RenderToPngAsync(MermaidCanary, ct)).PngBytes));
-        results.Add(await RunRendererCanaryAsync("Draw.io", async () =>
-            (await _drawio.RenderAsync(DrawioCanary, "png", ct)).ImageBytes));
-        results.Add(await RunRendererCanaryAsync("PlantUML", async () =>
-            (await _plantuml.RenderAsync(PlantumlCanary, "png", ct)).ImageBytes));
-        results.Add(await RunRendererCanaryAsync("LaTeX", async () =>
-            (await _latex.RenderAsync(LatexCanary, ct)).ImageBytes));
+    public async Task<int> RunAsync(bool renderersOnly, string? profile, CancellationToken ct = default)
+    {
+        var effectiveProfile = ResolveProfile(profile);
+        var useKroki = _kroki?.IsConfigured == true;
+        var results = new List<(string Name, string Marker, bool Ok, string? Detail)>();
+
+        // Mermaid: active in standard/full, or via Kroki in slim
+        if (useKroki)
+        {
+            results.Add(await RunRendererCanaryAsync("Mermaid (Kroki)", async () =>
+                (await _kroki!.RenderAsync("mermaid", MermaidCanary, "png", ct)).ImageBytes));
+        }
+        else if (effectiveProfile is "standard" or "full")
+        {
+            results.Add(await RunRendererCanaryAsync("Mermaid", async () =>
+                (await _mermaid.RenderToPngAsync(MermaidCanary, ct)).PngBytes));
+        }
+        else
+        {
+            results.Add(("Mermaid", "[SKIP]", true,
+                "Not bundled in slim profile (set CONFLUENCE__KROKIURL or use :standard/:full)."));
+        }
+
+        // Draw.io: active in full, or via Kroki
+        if (useKroki)
+        {
+            results.Add(await RunRendererCanaryAsync("Draw.io (Kroki)", async () =>
+                (await _kroki!.RenderAsync("diagramsnet", DrawioCanary, "png", ct)).ImageBytes));
+        }
+        else if (effectiveProfile == "full")
+        {
+            results.Add(await RunRendererCanaryAsync("Draw.io", async () =>
+                (await _drawio.RenderAsync(DrawioCanary, "png", ct)).ImageBytes));
+        }
+        else
+        {
+            results.Add(("Draw.io", "[SKIP]", true,
+                $"Not bundled in {effectiveProfile} profile (set CONFLUENCE__KROKIURL or use :full)."));
+        }
+
+        // PlantUML: active in full, or via Kroki
+        if (useKroki)
+        {
+            results.Add(await RunRendererCanaryAsync("PlantUML (Kroki)", async () =>
+                (await _kroki!.RenderAsync("plantuml", PlantumlCanary, "png", ct)).ImageBytes));
+        }
+        else if (effectiveProfile == "full")
+        {
+            results.Add(await RunRendererCanaryAsync("PlantUML", async () =>
+                (await _plantuml.RenderAsync(PlantumlCanary, "png", ct)).ImageBytes));
+        }
+        else
+        {
+            results.Add(("PlantUML", "[SKIP]", true,
+                $"Not bundled in {effectiveProfile} profile (set CONFLUENCE__KROKIURL or use :full)."));
+        }
+
+        // LaTeX: active in full
+        if (effectiveProfile == "full")
+        {
+            results.Add(await RunRendererCanaryAsync("LaTeX", async () =>
+                (await _latex.RenderAsync(LatexCanary, ct)).ImageBytes));
+        }
+        else
+        {
+            results.Add(("LaTeX", "[SKIP]", true,
+                $"Not bundled in {effectiveProfile} profile (use :full for local LaTeX rendering)."));
+        }
 
         if (!renderersOnly)
         {
             var health = await _healthCheck.CheckAsync(ct);
             var ok = health.Status == HealthCheckStatus.Healthy;
             var detail = string.IsNullOrEmpty(health.Detail) ? health.Message : $"{health.Message} {health.Detail}";
-            results.Add(("Confluence auth", ok, detail));
+            results.Add(("Confluence auth", ok ? "[ OK ]" : "[FAIL]", ok, detail));
         }
 
         // Print checklist
         _stdout.WriteLine();
-        _stdout.WriteLine("ConfluenceSynkMD doctor — runtime self-test");
+        _stdout.WriteLine($"ConfluenceSynkMD doctor — runtime self-test (profile: {effectiveProfile})");
         _stdout.WriteLine(new string('-', 47));
-        foreach (var (name, ok, detail) in results)
+        foreach (var (name, marker, _, detail) in results)
         {
-            var marker = ok ? "[ OK ]" : "[FAIL]";
             _stdout.WriteLine($"  {marker}  {name}");
-            // Print detail on failure OR when the OK row carries an explanatory
-            // note (e.g. "skipped under --renderers-only"). Silent OK rows have
-            // detail == null so this is a no-op for the happy path.
             if (!string.IsNullOrEmpty(detail))
             {
                 _stdout.WriteLine($"           {Indent(detail, "           ")}");
@@ -91,7 +146,22 @@ public sealed class DoctorCommand
         return results.All(r => r.Ok) ? 0 : 1;
     }
 
-    private async Task<(string Name, bool Ok, string? Detail)> RunRendererCanaryAsync(
+    internal static string ResolveProfile(string? explicitProfile)
+    {
+        var candidate = !string.IsNullOrWhiteSpace(explicitProfile)
+            ? explicitProfile
+            : Environment.GetEnvironmentVariable("CONFLUENCE_IMAGE_PROFILE");
+
+        return candidate?.Trim().ToLowerInvariant() switch
+        {
+            "slim" => "slim",
+            "standard" => "standard",
+            "full" => "full",
+            _ => "full"
+        };
+    }
+
+    private async Task<(string Name, string Marker, bool Ok, string? Detail)> RunRendererCanaryAsync(
         string name,
         Func<Task<byte[]>> render)
     {
@@ -100,14 +170,14 @@ public sealed class DoctorCommand
             var bytes = await render();
             if (bytes is null || bytes.Length == 0)
             {
-                return (name, false, "Renderer returned 0 bytes.");
+                return (name, "[FAIL]", false, "Renderer returned 0 bytes.");
             }
-            return (name, true, null);
+            return (name, "[ OK ]", true, null);
         }
         catch (Exception ex)
         {
             _logger.Debug(ex, "Renderer canary {Renderer} failed.", name);
-            return (name, false, ex.Message);
+            return (name, "[FAIL]", false, ex.Message);
         }
     }
 

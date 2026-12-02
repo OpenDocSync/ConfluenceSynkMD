@@ -102,4 +102,24 @@ public class WriteBackStepTests : IDisposable
         result.Status.Should().Be(PipelineResultStatus.Success);
         result.ItemsProcessed.Should().Be(0);
     }
+
+    [Fact]
+    public async Task ExecuteAsync_Should_SkipWriteBack_When_DryRunEnabled()
+    {
+        var filePath = CreateTempMarkdown("# Hello\n\nSome content.");
+        var context = new TranslationBatchContext
+        {
+            Options = new SyncOptions(SyncMode.Upload, "/tmp", "GLOBAL", DryRun: true)
+        };
+        context.TransformedDocuments.Add(new ConvertedDocument(
+            Title: "Hello", Content: "<p>Hello</p>", Metadata: new DocumentMetadata(),
+            SourcePath: filePath, Attachments: Array.Empty<AttachmentInfo>()));
+        context.PageIdCache[filePath] = "12345";
+
+        var result = await _sut.ExecuteAsync(context);
+
+        result.Status.Should().Be(PipelineResultStatus.Success);
+        result.ItemsProcessed.Should().Be(0);
+        (await File.ReadAllTextAsync(filePath)).Should().NotContain("confluence-page-id");
+    }
 }

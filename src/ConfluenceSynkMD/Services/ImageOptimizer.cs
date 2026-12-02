@@ -1,13 +1,14 @@
 using ConfluenceSynkMD.Configuration;
 using Microsoft.Extensions.Options;
 using Serilog;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Processing;
+using SkiaSharp;
 
 namespace ConfluenceSynkMD.Services;
 
 /// <summary>
-/// Optimizes images for web use by resizing them if they exceed a maximum width.
+/// Optimizes raster images for web use by downscaling them when their width exceeds
+/// <see cref="ConfluenceSettings.MaxImageWidth"/>. Uses SkiaSharp (MIT-licensed,
+/// zero native Linux OS package dependencies via NativeAssets.Linux.NoDependencies).
 /// </summary>
 public sealed class ImageOptimizer : IImageOptimizer
 {
@@ -40,29 +41,57 @@ public sealed class ImageOptimizer : IImageOptimizer
             return inputPath;
         }
 
+        // Skip vector formats such as SVG which SkiaSharp raster decoders do not handle.
+        var ext = Path.GetExtension(inputPath);
+        if (ext.Equals(".svg", StringComparison.OrdinalIgnoreCase))
+        {
+            return inputPath;
+        }
+
         try
         {
-            using var image = await Image.LoadAsync(inputPath, ct);
-
-            if (image.Width <= _settings.MaxImageWidth)
+            var inputBytes = await File.ReadAllBytesAsync(inputPath, ct);
+            using var original = SKBitmap.Decode(inputBytes);
+            if (original is null)
             {
-                _logger.Debug("Image '{Path}' ({Width}px) is within limits. Skipping optimization.",
-                    Path.GetFileName(inputPath), image.Width);
+                _logger.Warning("Failed to decode image for optimization: {Path}", inputPath);
                 return inputPath;
             }
 
-            var ratio = (double)_settings.MaxImageWidth / image.Width;
-            var newHeight = (int)(image.Height * ratio);
+            if (original.Width <= _settings.MaxImageWidth)
+            {
+                _logger.Debug("Image '{Path}' ({Width}px) is within limits. Skipping optimization.",
+                    Path.GetFileName(inputPath), original.Width);
+                return inputPath;
+            }
+
+            var ratio = (double)_settings.MaxImageWidth / original.Width;
+            var newHeight = Math.Max(1, (int)(original.Height * ratio));
 
             _logger.Information("Optimizing image '{FileName}': {Width}x{Height} -> {NewWidth}x{NewHeight}",
-                Path.GetFileName(inputPath), image.Width, image.Height, _settings.MaxImageWidth, newHeight);
+                Path.GetFileName(inputPath), original.Width, original.Height, _settings.MaxImageWidth, newHeight);
 
-            image.Mutate(x => x.Resize(_settings.MaxImageWidth, newHeight));
+            var targetInfo = new SKImageInfo(_settings.MaxImageWidth, newHeight, original.ColorType, original.AlphaType);
+            using var resized = original.Resize(targetInfo, new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
+            if (resized is null)
+            {
+                _logger.Warning("SkiaSharp resize returned null for '{Path}'. Using original.", inputPath);
+                return inputPath;
+            }
 
-            var fileName = $"{Guid.NewGuid():N}{Path.GetExtension(inputPath)}";
+            using var image = SKImage.FromBitmap(resized);
+            var format = ResolveFormat(ext);
+            var quality = format == SKEncodedImageFormat.Png ? 100 : 90;
+            using var encoded = image.Encode(format, quality);
+            if (encoded is null)
+            {
+                _logger.Warning("Failed to encode resized image '{Path}'. Using original.", inputPath);
+                return inputPath;
+            }
+
+            var fileName = $"{Guid.NewGuid():N}{ext}";
             var outputPath = Path.Combine(_tempDir, fileName);
-
-            await image.SaveAsync(outputPath, ct);
+            await File.WriteAllBytesAsync(outputPath, encoded.ToArray(), ct);
             return outputPath;
         }
         catch (Exception ex)
@@ -71,4 +100,12 @@ public sealed class ImageOptimizer : IImageOptimizer
             return inputPath;
         }
     }
+
+    private static SKEncodedImageFormat ResolveFormat(string extension) =>
+        extension.ToLowerInvariant() switch
+        {
+            ".jpg" or ".jpeg" => SKEncodedImageFormat.Jpeg,
+            ".webp" => SKEncodedImageFormat.Webp,
+            _ => SKEncodedImageFormat.Png
+        };
 }

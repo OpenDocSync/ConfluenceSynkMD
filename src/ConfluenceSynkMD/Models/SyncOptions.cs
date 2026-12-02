@@ -14,6 +14,7 @@ namespace ConfluenceSynkMD.Models;
 /// <param name="LocalOnly">When true, only produce local CSF output without API calls.</param>
 /// <param name="NoWriteBack">When true, do not write Confluence Page-ID back into Markdown frontmatter.</param>
 /// <param name="LogLevel">Logging verbosity: debug, info, warning, error, critical.</param>
+/// <param name="DryRun">When true, compute and log the sync plan/diffs without mutating Confluence or writing back frontmatter.</param>
 public record SyncOptions(
     SyncMode Mode,
     string Path,
@@ -24,4 +25,5 @@ public record SyncOptions(
     bool SkipUpdate = false,
     bool LocalOnly = false,
     bool NoWriteBack = false,
-    string LogLevel = "info");
+    string LogLevel = "info",
+    bool DryRun = false);

@@ -1,15 +1,17 @@
 using System.Diagnostics;
+using System.Globalization;
+using System.Text.RegularExpressions;
 using Serilog;
 
 namespace ConfluenceSynkMD.Services;
 
 /// <summary>
-/// Renders LaTeX formulas to PNG images.
-/// Pipeline: <c>pdflatex</c> compiles a wrapper document to PDF, then
-/// <c>gs</c> (Ghostscript) rasterizes the PDF to PNG. ImageMagick is no
-/// longer required — Ghostscript handles PDF rasterization natively, which
-/// drops a dependency from the runtime image and removes the policy.xml
-/// workaround for ImageMagick's PDF-read default-deny policy.
+/// Renders LaTeX formulas to tightly-cropped transparent PNG images.
+/// Pipeline: <c>pdflatex</c> compiles a minimal <c>article</c> wrapper document
+/// (requiring only <c>texlive-latex-base</c> — not the massive <c>texlive-latex-extra</c>
+/// bundle needed for <c>standalone</c>), then <c>gs</c> (Ghostscript) computes the tight
+/// bounding box via <c>-sDEVICE=bbox</c> and rasterizes the cropped formula to PNG via
+/// <c>-sDEVICE=pngalpha</c>.
 ///
 /// Both binaries are resolved from PATH by default; override either via
 /// the <c>LATEX_PDFLATEX_CMD</c> and <c>LATEX_GHOSTSCRIPT_CMD</c> environment
@@ -17,8 +19,10 @@ namespace ConfluenceSynkMD.Services;
 /// multi-token invocation ("xelatex --shell-escape") parsed via
 /// <see cref="RendererCommandResolver"/>.
 /// </summary>
-public sealed class LatexRenderer : ILatexRenderer
+public sealed partial class LatexRenderer : ILatexRenderer
 {
+    private const double BorderPoints = 2.0;
+    private const int RasterDpi = 300;
     private readonly ILogger _logger;
 
     public LatexRenderer(ILogger logger)
@@ -44,7 +48,7 @@ public sealed class LatexRenderer : ILatexRenderer
 
         try
         {
-            // Wrap formula in minimal LaTeX document
+            // Wrap formula in minimal LaTeX document (uses base article class — no texlive-latex-extra required)
             var texContent = WrapInDocument(latexSource);
             await File.WriteAllTextAsync(texFile, texContent, ct);
 
@@ -56,14 +60,17 @@ public sealed class LatexRenderer : ILatexRenderer
                 RendererCommandResolver.CombineArgs(pdflatex.ArgsPrefix, pdflatexCallArgs),
                 ct);
 
-            // Step 2: Rasterize PDF to PNG via Ghostscript directly.
-            // -sDEVICE=pngalpha keeps formula transparency; -r300 matches the
-            // density the previous ImageMagick pipeline used. Ghostscript reads
-            // PDFs natively, so no ImageMagick policy.xml workaround is needed.
+            // Step 2: Detect tight ink bounding box via Ghostscript bbox device, then rasterize cropped PNG.
             if (File.Exists(pdfFile))
             {
                 var gs = ResolveGhostscriptCommand();
-                var gsCallArgs = $"-dNOPAUSE -dBATCH -dQUIET -sDEVICE=pngalpha -r300 -sOutputFile=\"{pngFile}\" \"{pdfFile}\"";
+                var bboxCallArgs = $"-dNOPAUSE -dBATCH -q -sDEVICE=bbox \"{pdfFile}\"";
+                var (_, bboxStderr) = await RunProcessAsync(
+                    gs.FileName,
+                    RendererCommandResolver.CombineArgs(gs.ArgsPrefix, bboxCallArgs),
+                    ct);
+
+                var gsCallArgs = BuildGhostscriptRasterArgs(pdfFile, pngFile, bboxStderr);
                 await RunProcessAsync(
                     gs.FileName,
                     RendererCommandResolver.CombineArgs(gs.ArgsPrefix, gsCallArgs),
@@ -90,13 +97,63 @@ public sealed class LatexRenderer : ILatexRenderer
         }
     }
 
-    private static string WrapInDocument(string formula)
+    internal static string WrapInDocument(string formula)
     {
-        return @"\documentclass[border=2pt]{standalone}
+        return @"\documentclass{article}
 \usepackage{amsmath,amssymb,amsfonts}
+\pagestyle{empty}
 \begin{document}
 $" + formula + @"$
 \end{document}";
+    }
+
+    internal static bool TryParseBoundingBox(
+        string gsStderr,
+        out double llx,
+        out double lly,
+        out double urx,
+        out double ury)
+    {
+        llx = lly = urx = ury = 0;
+        if (string.IsNullOrWhiteSpace(gsStderr))
+            return false;
+
+        var match = HiResBoundingBoxPattern().Match(gsStderr);
+        if (!match.Success)
+            match = BoundingBoxPattern().Match(gsStderr);
+
+        if (!match.Success)
+            return false;
+
+        return double.TryParse(match.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out llx)
+               && double.TryParse(match.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out lly)
+               && double.TryParse(match.Groups[3].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out urx)
+               && double.TryParse(match.Groups[4].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out ury)
+               && urx > llx
+               && ury > lly;
+    }
+
+    internal static string BuildGhostscriptRasterArgs(string pdfFile, string pngFile, string bboxStderr)
+    {
+        if (TryParseBoundingBox(bboxStderr, out var llx, out var lly, out var urx, out var ury))
+        {
+            var padLlx = llx - BorderPoints;
+            var padLly = lly - BorderPoints;
+            var widthPts = (urx - llx) + (2 * BorderPoints);
+            var heightPts = (ury - lly) + (2 * BorderPoints);
+            var widthPx = Math.Max(1, (int)Math.Ceiling(widthPts * RasterDpi / 72.0));
+            var heightPx = Math.Max(1, (int)Math.Ceiling(heightPts * RasterDpi / 72.0));
+
+            var offsetX = (-padLlx).ToString("F2", CultureInfo.InvariantCulture);
+            var offsetY = (-padLly).ToString("F2", CultureInfo.InvariantCulture);
+
+            return $"-dNOPAUSE -dBATCH -dQUIET -sDEVICE=pngalpha -r{RasterDpi} " +
+                   $"-g{widthPx}x{heightPx} -dFIXEDMEDIA -sOutputFile=\"{pngFile}\" " +
+                   $"-c \"<</PageOffset [{offsetX} {offsetY}]>> setpagedevice\" " +
+                   $"-f \"{pdfFile}\"";
+        }
+
+        return $"-dNOPAUSE -dBATCH -dQUIET -sDEVICE=pngalpha -r{RasterDpi} -sOutputFile=\"{pngFile}\" \"{pdfFile}\"";
     }
 
     private static (string FileName, string ArgsPrefix) ResolvePdflatexCommand()
@@ -115,7 +172,8 @@ $" + formula + @"$
             : ("gs", string.Empty);
     }
 
-    private static async Task RunProcessAsync(string command, string arguments, CancellationToken ct)
+    private static async Task<(string Stdout, string Stderr)> RunProcessAsync(
+        string command, string arguments, CancellationToken ct)
     {
         var psi = new ProcessStartInfo
         {
@@ -130,11 +188,21 @@ $" + formula + @"$
         using var process = Process.Start(psi)
             ?? throw new InvalidOperationException($"Failed to start {command} process.");
 
+        var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
+        var stderrTask = process.StandardError.ReadToEndAsync(ct);
         await process.WaitForExitAsync(ct);
+
+        return (await stdoutTask, await stderrTask);
     }
 
     private static void TryDeleteFile(string path)
     {
         try { if (File.Exists(path)) File.Delete(path); } catch { /* best effort */ }
     }
+
+    [GeneratedRegex(@"%%HiResBoundingBox:\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)")]
+    private static partial Regex HiResBoundingBoxPattern();
+
+    [GeneratedRegex(@"%%BoundingBox:\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)")]
+    private static partial Regex BoundingBoxPattern();
 }

@@ -75,4 +75,44 @@ public sealed class TranslationBatchContext
 
     /// <summary>Sample page-id strategy fallbacks for diagnostics (source + link).</summary>
     public List<string> WebUiPageIdFallbackSamples { get; } = new();
+
+    /// <summary>
+    /// Synchronization plan generated during <c>--dry-run</c> or pre-sync inspection.
+    /// </summary>
+    public SyncPlan? Plan { get; set; }
+
+    /// <summary>
+    /// Temporary files created during transform/optimization steps (e.g. resized images,
+    /// rendered diagram PNG/SVGs) that should be deleted after the pipeline finishes.
+    /// </summary>
+    public HashSet<string> TempFilesToCleanup { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Tracks a temporary file path for post-pipeline cleanup.</summary>
+    public void TrackTempFile(string path)
+    {
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            TempFilesToCleanup.Add(path);
+        }
+    }
+
+    /// <summary>Best-effort deletion of all tracked temporary files.</summary>
+    public void CleanupTempFiles()
+    {
+        foreach (var path in TempFilesToCleanup)
+        {
+            try
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+            catch
+            {
+                // Best-effort cleanup
+            }
+        }
+        TempFilesToCleanup.Clear();
+    }
 }

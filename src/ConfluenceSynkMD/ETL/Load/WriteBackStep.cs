@@ -33,6 +33,12 @@ public sealed partial class WriteBackStep : IPipelineStep
             return PipelineResult.Success(StepName, 0, TimeSpan.Zero);
         }
 
+        if (context.Options.DryRun)
+        {
+            _logger.Information("Write-back skipped in --dry-run mode.");
+            return PipelineResult.Success(StepName, 0, TimeSpan.Zero);
+        }
+
         var count = 0;
         foreach (var doc in context.TransformedDocuments)
         {

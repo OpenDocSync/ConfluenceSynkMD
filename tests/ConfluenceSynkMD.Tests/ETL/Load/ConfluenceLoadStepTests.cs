@@ -421,4 +421,66 @@ public class ConfluenceLoadStepTests
         await _api.DidNotReceive().CreatePageAsync(
             Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
+
+    [Fact]
+    public async Task ExecuteAsync_Should_SkipUpdate_When_ExplicitPageIdAndContentUnchanged()
+    {
+        var doc = CreateDoc("Existing Page", pageId: "existing-1");
+        var context = new TranslationBatchContext
+        {
+            Options = new SyncOptions(SyncMode.Upload, "/tmp", "TEST", SkipUpdate: true)
+        };
+        context.ResolvedSpace = TestSpace;
+        context.TransformedDocuments.Add(doc);
+
+        var existingPage = new ConfluencePage(
+            "existing-1", "Existing Page", "space-1", "hp-1",
+            new ConfluencePageBody(new ConfluenceStorage("storage", "<p>Hello</p>")),
+            new ConfluenceVersion(3));
+
+        _api.GetPageByIdAsync("existing-1", Arg.Any<CancellationToken>()).Returns(existingPage);
+
+        var result = await _sut.ExecuteAsync(context);
+
+        result.Status.Should().Be(PipelineResultStatus.Success);
+        context.Plan.Should().NotBeNull();
+        context.Plan!.UnchangedCount.Should().Be(1);
+        await _api.DidNotReceive().UpdatePageAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_Should_ComputeSyncPlanWithoutMutations_When_DryRunEnabled()
+    {
+        var newDoc = CreateDoc("Brand New");
+        var updatedDoc = CreateDoc("Changed Page", pageId: "page-2");
+        var context = new TranslationBatchContext
+        {
+            Options = new SyncOptions(SyncMode.Upload, "/tmp", "TEST", DryRun: true)
+        };
+        context.ResolvedSpace = TestSpace;
+        context.TransformedDocuments.Add(newDoc);
+        context.TransformedDocuments.Add(updatedDoc);
+
+        _api.GetPageByTitleAsync("Brand New", "space-1", Arg.Any<CancellationToken>()).Returns((ConfluencePage?)null);
+        _api.GetPageByIdAsync("page-2", Arg.Any<CancellationToken>()).Returns(
+            new ConfluencePage(
+                "page-2", "Changed Page", "space-1", "hp-1",
+                new ConfluencePageBody(new ConfluenceStorage("storage", "<p>Old</p>")),
+                new ConfluenceVersion(2)));
+
+        var result = await _sut.ExecuteAsync(context);
+
+        result.Status.Should().Be(PipelineResultStatus.Success);
+        context.Plan.Should().NotBeNull();
+        context.Plan!.CreateCount.Should().Be(1);
+        context.Plan.UpdateCount.Should().Be(1);
+        context.Plan.Items.Single(i => i.Title == "Changed Page").AddedLines.Should().Be(1);
+        context.Plan.Items.Single(i => i.Title == "Changed Page").RemovedLines.Should().Be(1);
+
+        await _api.DidNotReceive().CreatePageAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await _api.DidNotReceive().UpdatePageAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>());
+    }
 }

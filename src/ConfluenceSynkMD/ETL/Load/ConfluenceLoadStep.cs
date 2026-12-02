@@ -108,13 +108,18 @@ public sealed class ConfluenceLoadStep : IPipelineStep
                 titleToPath[doc.Title] = doc.SourcePath;
             }
 
+            var ancestorParentCache = new Dictionary<string, string?>(StringComparer.Ordinal);
+            var planItems = new List<PagePlanItem>(context.TransformedDocuments.Count);
+
             foreach (var doc in context.TransformedDocuments)
             {
                 ct.ThrowIfCancellationRequested();
 
                 try
                 {
-                    await UploadDocumentAsync(doc, rootParentId, space.Id, context, ct);
+                    var planItem = await ProcessDocumentAsync(
+                        doc, rootParentId, space.Id, context, ancestorParentCache, ct);
+                    planItems.Add(planItem);
                     context.LoadedCount++;
                 }
                 catch (Exception ex)
@@ -124,19 +129,36 @@ public sealed class ConfluenceLoadStep : IPipelineStep
                 }
             }
 
+            context.Plan = new SyncPlan(context.Options.Mode, space.Key, planItems);
+
             sw.Stop();
 
-            var totalAttachments = context.TransformedDocuments.Sum(d => d.Attachments.Count);
-            _logger.Information(
-                "Upload complete: {SuccessCount}/{TotalCount} pages uploaded, " +
-                "{AttachmentCount} attachments, {FailedCount} failed " +
-                "({ElapsedMs:N0}ms, space '{SpaceKey}').",
-                context.LoadedCount,
-                context.TransformedDocuments.Count,
-                totalAttachments,
-                context.FailedCount,
-                sw.ElapsedMilliseconds,
-                context.Options.ConfluenceSpaceKey);
+            if (context.Options.DryRun)
+            {
+                _logger.Information(
+                    "Dry-run complete: {CreateCount} create, {UpdateCount} update, {UnchangedCount} unchanged, " +
+                    "{FailedCount} failed ({ElapsedMs:N0}ms, space '{SpaceKey}'). No changes were written.",
+                    context.Plan.CreateCount,
+                    context.Plan.UpdateCount,
+                    context.Plan.UnchangedCount,
+                    context.FailedCount,
+                    sw.ElapsedMilliseconds,
+                    context.Options.ConfluenceSpaceKey);
+            }
+            else
+            {
+                var totalAttachments = context.TransformedDocuments.Sum(d => d.Attachments.Count);
+                _logger.Information(
+                    "Upload complete: {SuccessCount}/{TotalCount} pages uploaded, " +
+                    "{AttachmentCount} attachments, {FailedCount} failed " +
+                    "({ElapsedMs:N0}ms, space '{SpaceKey}').",
+                    context.LoadedCount,
+                    context.TransformedDocuments.Count,
+                    totalAttachments,
+                    context.FailedCount,
+                    sw.ElapsedMilliseconds,
+                    context.Options.ConfluenceSpaceKey);
+            }
 
             if (context.LoadedCount == 0 && context.FailedCount > 0)
             {
@@ -168,12 +190,12 @@ public sealed class ConfluenceLoadStep : IPipelineStep
         }
     }
 
-    private async Task UploadDocumentAsync(
+    private async Task<PagePlanItem> ProcessDocumentAsync(
         ConvertedDocument doc, string rootParentId, string spaceId,
-        TranslationBatchContext context, CancellationToken ct)
+        TranslationBatchContext context,
+        Dictionary<string, string?> ancestorParentCache,
+        CancellationToken ct)
     {
-        ConfluencePage page;
-
         // Per-document space override (Python parity: space_key from frontmatter)
         var effectiveSpaceId = spaceId;
         var effectiveSpaceKey = context.Options.ConfluenceSpaceKey;
@@ -201,75 +223,101 @@ public sealed class ConfluenceLoadStep : IPipelineStep
                 doc.Title, cachedParentId, doc.ParentSourcePath);
         }
 
-        // Determine parent ID: use explicit page_id from frontmatter, or lookup
+        // Resolve existing target page (by explicit page_id or by title under root)
         var explicitPageId = doc.Metadata.PageId;
-
+        ConfluencePage? existing;
         if (explicitPageId is not null)
         {
-            // Update existing page
-            var existing = await _api.GetPageByIdAsync(explicitPageId, ct);
-            if (existing is not null)
+            existing = await _api.GetPageByIdAsync(explicitPageId, ct);
+            if (existing is null)
             {
-                var newVersion = (existing.Version?.Number ?? 0) + 1;
-                page = await _api.UpdatePageAsync(
-                    explicitPageId, doc.Title, doc.Content, newVersion, ct);
-                _logger.Information("Updated page '{Title}' (ID: {Id}, v{Version}).",
-                    doc.Title, page.Id, newVersion);
-            }
-            else
-            {
-                // Page ID specified but not found → create new
-                page = await _api.CreatePageAsync(doc.Title, doc.Content, effectiveParentId, effectiveSpaceId, ct);
-                _logger.Warning("Page ID '{Id}' not found, created new page '{Title}'.",
+                _logger.Warning("Page ID '{Id}' not found, will create new page '{Title}'.",
                     explicitPageId, doc.Title);
             }
         }
         else
         {
-            // Lookup by title under the correct parent, or create
-            var existing = await _api.GetPageByTitleAsync(doc.Title, effectiveSpaceId, ct);
-            if (existing is not null)
+            existing = await _api.GetPageByTitleAsync(doc.Title, effectiveSpaceId, ct);
+            if (existing is not null
+                && !await IsTraceableToRootAsync(existing.Id, rootParentId, ancestorParentCache, ct))
             {
-                // Ancestor verification: ensure the matched page is under our root (Python parity)
-                if (!await IsTraceableToRootAsync(existing.Id, rootParentId, ct))
-                {
-                    _logger.Warning(
-                        "Page '{Title}' (ID: {Id}) exists but is not under root page '{RootId}'. Creating new page instead.",
-                        doc.Title, existing.Id, rootParentId);
-                    existing = null; // fall through to create
-                }
+                _logger.Warning(
+                    "Page '{Title}' (ID: {Id}) exists but is not under root page '{RootId}'. Creating new page instead.",
+                    doc.Title, existing.Id, rootParentId);
+                existing = null;
             }
+        }
 
+        var existingContent = existing?.Body?.Storage?.Value ?? string.Empty;
+        var isUnchanged = existing is not null
+                          && string.Equals(existingContent, doc.Content, StringComparison.Ordinal);
+
+        var (diffLines, addedLines, removedLines) = existing is null
+            ? LineDiffEngine.ComputeDiff(string.Empty, doc.Content)
+            : isUnchanged
+                ? (Array.Empty<DiffLine>(), 0, 0)
+                : LineDiffEngine.ComputeDiff(existingContent, doc.Content);
+
+        var changeKind = existing is null
+            ? PageChangeKind.Create
+            : isUnchanged
+                ? PageChangeKind.Unchanged
+                : PageChangeKind.Update;
+
+        var planItem = new PagePlanItem(
+            Title: doc.Title,
+            SourcePath: doc.SourcePath,
+            ChangeKind: changeKind,
+            ExistingPageId: existing?.Id,
+            CurrentVersion: existing?.Version?.Number,
+            AddedLines: addedLines,
+            RemovedLines: removedLines,
+            AttachmentCount: doc.Attachments.Count,
+            DiffLines: diffLines);
+
+        if (context.Options.DryRun)
+        {
+            _logger.Information(
+                "[DRY-RUN] [{Action}] '{Title}' (pageId={PageId}, +{Added}/-{Removed} lines, {Attachments} attachment(s))",
+                changeKind.ToString().ToUpperInvariant(),
+                doc.Title,
+                existing?.Id ?? "<new>",
+                addedLines,
+                removedLines,
+                doc.Attachments.Count);
             if (existing is not null)
             {
-                // --skip-update: check if content has changed
-                if (context.Options.SkipUpdate)
-                {
-                    var existingContent = existing.Body?.Storage?.Value ?? "";
-                    if (existingContent == doc.Content)
-                    {
-                        _logger.Information("Skipping unchanged page '{Title}' (ID: {Id}).",
-                            doc.Title, existing.Id);
-                        page = existing;
-                        goto PostUpdate;
-                    }
-                }
+                context.PageIdCache[doc.SourcePath] = existing.Id;
+                context.SpaceKeyCache[doc.SourcePath] = effectiveSpaceKey;
+            }
+            return planItem;
+        }
 
+        ConfluencePage page;
+        if (existing is not null)
+        {
+            // --skip-update: applies to both explicit page_id and title-resolved pages
+            if (context.Options.SkipUpdate && isUnchanged)
+            {
+                _logger.Information("Skipping unchanged page '{Title}' (ID: {Id}).",
+                    doc.Title, existing.Id);
+                page = existing;
+            }
+            else
+            {
                 var newVersion = (existing.Version?.Number ?? 0) + 1;
                 page = await _api.UpdatePageAsync(
                     existing.Id, doc.Title, doc.Content, newVersion, ct);
                 _logger.Information("Updated page '{Title}' (ID: {Id}, v{Version}).",
                     doc.Title, page.Id, newVersion);
             }
-            else
-            {
-                page = await _api.CreatePageAsync(doc.Title, doc.Content, effectiveParentId, effectiveSpaceId, ct);
-                _logger.Information("Created page '{Title}' (ID: {Id}) under parent '{ParentId}'.",
-                    doc.Title, page.Id, effectiveParentId);
-            }
         }
-
-        PostUpdate:
+        else
+        {
+            page = await _api.CreatePageAsync(doc.Title, doc.Content, effectiveParentId, effectiveSpaceId, ct);
+            _logger.Information("Created page '{Title}' (ID: {Id}) under parent '{ParentId}'.",
+                doc.Title, page.Id, effectiveParentId);
+        }
 
         // Cache the page ID for potential child lookups
         context.PageIdCache[doc.SourcePath] = page.Id;
@@ -291,6 +339,7 @@ public sealed class ConfluenceLoadStep : IPipelineStep
                     attachment.FileName, doc.Title);
             }
         }
+
         // Sync labels from frontmatter tags
         if (doc.Metadata.Tags is { Count: > 0 })
         {
@@ -330,13 +379,20 @@ public sealed class ConfluenceLoadStep : IPipelineStep
                 }
             }
         }
+
+        return planItem;
     }
 
     /// <summary>
     /// Walks the parent chain from <paramref name="pageId"/> up to verify it is a
-    /// descendant of <paramref name="rootId"/> (Python parity — ParentCatalog.is_traceable).
+    /// descendant of <paramref name="rootId"/> (Python parity — ParentCatalog.is_traceable),
+    /// caching resolved parent IDs across the batch to avoid redundant API calls.
     /// </summary>
-    private async Task<bool> IsTraceableToRootAsync(string pageId, string rootId, CancellationToken ct)
+    private async Task<bool> IsTraceableToRootAsync(
+        string pageId,
+        string rootId,
+        Dictionary<string, string?> ancestorParentCache,
+        CancellationToken ct)
     {
         var currentId = pageId;
         const int maxDepth = 50; // safety limit
@@ -345,11 +401,17 @@ public sealed class ConfluenceLoadStep : IPipelineStep
             if (currentId == rootId)
                 return true;
 
-            var page = await _api.GetPageByIdAsync(currentId, ct);
-            if (page?.ParentId is null)
+            if (!ancestorParentCache.TryGetValue(currentId, out var parentId))
+            {
+                var page = await _api.GetPageByIdAsync(currentId, ct);
+                parentId = page?.ParentId;
+                ancestorParentCache[currentId] = parentId;
+            }
+
+            if (parentId is null)
                 return false;
 
-            currentId = page.ParentId;
+            currentId = parentId;
         }
         _logger.Warning("Ancestor chain exceeded {MaxDepth} levels for page '{Id}'.", maxDepth, pageId);
         return false;
