@@ -110,22 +110,50 @@ public sealed class ConfluenceLoadStep : IPipelineStep
 
             var ancestorParentCache = new Dictionary<string, string?>(StringComparer.Ordinal);
             var planItems = new List<PagePlanItem>(context.TransformedDocuments.Count);
+            var markdownByPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var node in context.ExtractedDocumentNodes)
+            {
+                markdownByPath[node.AbsolutePath] = node.MarkdownContent;
+                markdownByPath[node.RelativePath] = node.MarkdownContent;
+            }
 
+            var totalDocs = context.TransformedDocuments.Count;
+            var index = 0;
             foreach (var doc in context.TransformedDocuments)
             {
                 ct.ThrowIfCancellationRequested();
+                index++;
+
+                if (!context.Options.DryRun && !context.IsSelected(doc.SourcePath))
+                {
+                    planItems.Add(new PagePlanItem(
+                        Title: doc.Title,
+                        SourcePath: doc.SourcePath,
+                        ChangeKind: PageChangeKind.Skip,
+                        ExistingPageId: doc.Metadata.PageId,
+                        CurrentVersion: null,
+                        AddedLines: 0,
+                        RemovedLines: 0,
+                        AttachmentCount: doc.Attachments.Count,
+                        DiffLines: Array.Empty<DiffLine>()));
+                    context.OnProgress?.Invoke(StepName, $"Skipped '{doc.Title}' (not selected)", index, totalDocs);
+                    continue;
+                }
 
                 try
                 {
+                    markdownByPath.TryGetValue(doc.SourcePath, out var sourceMarkdown);
                     var planItem = await ProcessDocumentAsync(
-                        doc, rootParentId, space.Id, context, ancestorParentCache, ct);
+                        doc, rootParentId, space.Id, context, ancestorParentCache, sourceMarkdown, ct);
                     planItems.Add(planItem);
                     context.LoadedCount++;
+                    context.OnProgress?.Invoke(StepName, $"{planItem.ChangeKind}: '{doc.Title}'", index, totalDocs);
                 }
                 catch (Exception ex)
                 {
                     context.FailedCount++;
                     _logger.Error(ex, "Failed to upload '{Title}'. Continuing with next document.", doc.Title);
+                    context.OnProgress?.Invoke(StepName, $"Error on '{doc.Title}': {ex.Message}", index, totalDocs);
                 }
             }
 
@@ -194,6 +222,7 @@ public sealed class ConfluenceLoadStep : IPipelineStep
         ConvertedDocument doc, string rootParentId, string spaceId,
         TranslationBatchContext context,
         Dictionary<string, string?> ancestorParentCache,
+        string? sourceMarkdown,
         CancellationToken ct)
     {
         // Per-document space override (Python parity: space_key from frontmatter)
@@ -273,7 +302,11 @@ public sealed class ConfluenceLoadStep : IPipelineStep
             AddedLines: addedLines,
             RemovedLines: removedLines,
             AttachmentCount: doc.Attachments.Count,
-            DiffLines: diffLines);
+            DiffLines: diffLines,
+            OldContent: existingContent,
+            NewContent: doc.Content,
+            SourceMarkdown: sourceMarkdown,
+            Attachments: doc.Attachments.Select(a => a.FileName).ToList());
 
         if (context.Options.DryRun)
         {

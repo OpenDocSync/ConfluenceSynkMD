@@ -34,7 +34,11 @@ public sealed record PagePlanItem(
     int AddedLines,
     int RemovedLines,
     int AttachmentCount,
-    IReadOnlyList<DiffLine> DiffLines);
+    IReadOnlyList<DiffLine> DiffLines,
+    string? OldContent = null,
+    string? NewContent = null,
+    string? SourceMarkdown = null,
+    IReadOnlyList<string>? Attachments = null);
 
 /// <summary>
 /// Full synchronization plan produced by dry-run or pre-sync inspection.

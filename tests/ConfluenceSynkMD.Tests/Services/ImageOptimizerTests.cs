@@ -68,7 +68,7 @@ public sealed class ImageOptimizerTests : IDisposable
         File.Exists(result).Should().BeTrue();
         TrackForCleanup(result);
 
-        using var optimized = SKBitmap.Decode(result);
+        using var optimized = SKBitmap.Decode(await File.ReadAllBytesAsync(result));
         optimized.Should().NotBeNull();
         optimized!.Width.Should().Be(1000);
         optimized.Height.Should().Be(500);
@@ -86,7 +86,7 @@ public sealed class ImageOptimizerTests : IDisposable
         Path.GetExtension(result).Should().Be(".jpg");
         TrackForCleanup(result);
 
-        using var optimized = SKBitmap.Decode(result);
+        using var optimized = SKBitmap.Decode(await File.ReadAllBytesAsync(result));
         optimized.Should().NotBeNull();
         optimized!.Width.Should().Be(800);
         optimized.Height.Should().Be(400);
@@ -104,7 +104,7 @@ public sealed class ImageOptimizerTests : IDisposable
         Path.GetExtension(result).Should().Be(".webp");
         TrackForCleanup(result);
 
-        using var optimized = SKBitmap.Decode(result);
+        using var optimized = SKBitmap.Decode(await File.ReadAllBytesAsync(result));
         optimized.Should().NotBeNull();
         optimized!.Width.Should().Be(800);
     }

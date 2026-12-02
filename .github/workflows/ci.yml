@@ -24,6 +24,19 @@ jobs:
         with:
           dotnet-version: ${{ matrix.dotnet-version }}
 
+      - name: Setup Node.js (Web UI build)
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: src/ConfluenceSynkMD.Web.Client/package-lock.json
+
+      - name: Build Web UI
+        working-directory: src/ConfluenceSynkMD.Web.Client
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
       - name: Restore
         run: dotnet restore ConfluenceSynkMD.slnx
 
@@ -69,3 +82,36 @@ jobs:
         with:
           files: '**/TestResults/Coverage/coverage.cobertura.xml'
           fail_ci_if_error: false
+
+  docker-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build standard & full images
+        run: |
+          docker build --target standard -t confluencesynkmd:ci-standard .
+          docker build --target full -t confluencesynkmd:ci-full .
+          docker images --filter "reference=confluencesynkmd:ci-*" --format "table {{.Repository}}:{{.Tag}}\t{{.Size}}"
+
+      - name: Smoke test standard image (native Mermaid + LaTeX + Web UI)
+        run: |
+          docker run --rm confluencesynkmd:ci-standard doctor --renderers-only
+          CID=$(docker run -d -p 15080:5080 confluencesynkmd:ci-standard ui --host 0.0.0.0 --port 5080)
+          trap 'docker rm -f "$CID" >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:15080/api/status?renderersOnly=true >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:15080/ | grep -q "ConfluenceSynkMD"
+          curl -fsS "http://127.0.0.1:15080/api/status?renderersOnly=true" | grep -q '"allOk":true'
+
+      - name: Smoke test full image (native Mermaid + LaTeX + Draw.io + PlantUML)
+        run: |
+          docker run --rm confluencesynkmd:ci-full doctor --renderers-only

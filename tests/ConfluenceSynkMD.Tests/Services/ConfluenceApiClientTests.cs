@@ -386,6 +386,26 @@ public sealed class ConfluenceApiClientTests
         uploadReq.Headers.Should().Contain(h => h.Key == "X-Atlassian-Token");
     }
 
+    [Fact]
+    public async Task GetSpacesAsync_ReturnsSpaceList()
+    {
+        var handler = new MockHttpMessageHandler();
+        var spaces = new[]
+        {
+            new { id = "SP1", key = "DOCS", name = "Documentation", homepageId = "100" },
+            new { id = "SP2", key = "ENG", name = "Engineering", homepageId = "200" }
+        };
+        handler.Enqueue(JsonContent(PaginatedResult(spaces)));
+
+        var sut = CreateSut(handler);
+        var result = await sut.GetSpacesAsync();
+
+        result.Should().HaveCount(2);
+        result[0].Key.Should().Be("DOCS");
+        result[1].Name.Should().Be("Engineering");
+        handler.CapturedRequests[0].RequestUri!.PathAndQuery.Should().Contain("/spaces?limit=50");
+    }
+
     // ─── Error handling ──────────────────────────────────────────────────────
 
     [Fact]

@@ -122,6 +122,14 @@ public sealed class ConfluenceApiClient : IConfluenceApiClient
                : throw new InvalidOperationException($"Space '{spaceKey}' not found.");
     }
 
+    public async Task<IReadOnlyList<ConfluenceSpace>> GetSpacesAsync(CancellationToken ct = default)
+    {
+        _logger.Debug("Listing Confluence spaces.");
+        var result = await GetAsync<ConfluencePaginatedResult<ConfluenceSpace>>(
+            $"{_v2}/spaces?limit=50", ct);
+        return result.Results;
+    }
+
     // ─── Pages ──────────────────────────────────────────────────────────────
 
     public async Task<ConfluencePage?> GetPageByIdAsync(string pageId, CancellationToken ct = default)
