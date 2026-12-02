@@ -9,7 +9,7 @@ jobs:
   build-test:
     runs-on: ubuntu-latest
     env:
-      TREAT_WARNINGS_AS_ERRORS: "false"
+      TREAT_WARNINGS_AS_ERRORS: "true"
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
     strategy:
       matrix:
