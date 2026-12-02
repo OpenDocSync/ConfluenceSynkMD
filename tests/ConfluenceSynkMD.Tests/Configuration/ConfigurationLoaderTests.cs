@@ -83,6 +83,30 @@ public sealed class ConfigurationLoaderTests : IDisposable
         builder.Sources.Should().BeEmpty();
     }
 
+    [Fact]
+    public void InsertConfigFileBeforeEnvironment_Should_AppendJsonSource_When_NoEnvironmentSourcePresent()
+    {
+        var configPath = Path.Combine(_tempDir, ".confluencesynkmd.json");
+        File.WriteAllText(configPath, """
+            {
+              "Confluence": {
+                "BaseUrl": "https://appended.atlassian.net"
+              }
+            }
+            """);
+
+        var builder = new ConfigurationBuilder();
+        builder.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Confluence:BaseUrl"] = "https://initial.atlassian.net"
+        });
+
+        ConfigurationLoader.InsertConfigFileBeforeEnvironment(builder, configPath, isExplicit: true);
+        var config = builder.Build();
+
+        config["Confluence:BaseUrl"].Should().Be("https://appended.atlassian.net");
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_tempDir))

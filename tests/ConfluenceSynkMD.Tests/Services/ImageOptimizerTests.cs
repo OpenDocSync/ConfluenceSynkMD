@@ -120,6 +120,19 @@ public sealed class ImageOptimizerTests : IDisposable
         result.Should().Be(invalidPath);
     }
 
+    [Fact]
+    public async Task OptimizeImageAsync_Should_ReturnInputPath_When_OperationThrows()
+    {
+        var inputPath = CreatePng(1600, 800);
+        var sut = CreateSut(optimizeImages: true, maxWidth: 800);
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        var result = await sut.OptimizeImageAsync(inputPath, cts.Token);
+
+        result.Should().Be(inputPath);
+    }
+
     public void Dispose()
     {
         foreach (var path in _createdPaths)

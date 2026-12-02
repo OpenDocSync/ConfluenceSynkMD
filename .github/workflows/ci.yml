@@ -13,7 +13,7 @@ jobs:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
     strategy:
       matrix:
-        dotnet-version: [10.0.x]
+        dotnet-version: [11.0.x]
 
     steps:
       - name: Checkout

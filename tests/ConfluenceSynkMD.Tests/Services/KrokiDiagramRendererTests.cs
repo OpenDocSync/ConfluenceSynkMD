@@ -85,6 +85,28 @@ public sealed class KrokiDiagramRendererTests
             .WithMessage("*0 bytes*");
     }
 
+    [Fact]
+    public async Task RenderAsync_Should_PassThroughUnmappedDiagramTypes()
+    {
+        Uri? capturedUri = null;
+        var expectedBytes = new byte[] { 0x89, 0x50, 0x4E, 0x47 };
+
+        var sut = CreateSut("http://kroki:8000", req =>
+        {
+            capturedUri = req.RequestUri;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(expectedBytes)
+            };
+        });
+
+        var (bytes, format) = await sut.RenderAsync("GraphViz", "digraph G { A -> B }", "png");
+
+        capturedUri.Should().Be(new Uri("http://kroki:8000/graphviz/png"));
+        bytes.Should().Equal(expectedBytes);
+        format.Should().Be("png");
+    }
+
     private static KrokiDiagramRenderer CreateSut(
         string? krokiUrl,
         Func<HttpRequestMessage, HttpResponseMessage> handler)

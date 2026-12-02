@@ -9,7 +9,7 @@ ARG DRAWIO_VERSION=32.6.1
 # ──────────────────────────────────────────────────────────────────────────────
 # Stage 1: Build .NET application (runs natively on BUILDPLATFORM for fast cross-builds)
 # ──────────────────────────────────────────────────────────────────────────────
-FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0@sha256:e362a8dbcd691522456da26a5198b8f3ca1d7641c95624fadc5e3e82678bd08a AS build
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:11.0@sha256:df45bb838cf806ad4436aac1bf2246187824dd6b87c7c6d08b35238a33a57112 AS build
 ARG TARGETARCH
 WORKDIR /src
 
@@ -29,7 +29,7 @@ RUN RID=$([ "${TARGETARCH:-amd64}" = "arm64" ] && echo linux-arm64 || echo linux
 # ──────────────────────────────────────────────────────────────────────────────
 # Internal base stages (tool layers cached independently of C# source edits)
 # ──────────────────────────────────────────────────────────────────────────────
-FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:aec87aa74ddf129da573fa69f42f229a23c953a1c6fdecedea1aa6b1fe147d76 AS runtime-base
+FROM mcr.microsoft.com/dotnet/aspnet:11.0@sha256:529e320c926237e4e65460db697c580d8f83c0c573bb340e6846a7e8d46cb8bf AS runtime-base
 WORKDIR /app
 RUN useradd -m -u 1001 appuser
 

@@ -2,7 +2,7 @@
 
 **Bidirectional Markdown ↔ Confluence synchronization for teams.**
 
-ConfluenceSynkMD is a .NET 10 CLI tool that syncs Markdown documentation with Atlassian Confluence Cloud. Write in Markdown, publish to Confluence, download changes back — fully automated and round-trip safe.
+ConfluenceSynkMD is a .NET 11 CLI tool that syncs Markdown documentation with Atlassian Confluence Cloud. Write in Markdown, publish to Confluence, download changes back — fully automated and round-trip safe.
 
 ---
 
