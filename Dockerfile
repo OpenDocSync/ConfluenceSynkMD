@@ -23,8 +23,8 @@ RUN dotnet publish src/ConfluenceSynkMD/ConfluenceSynkMD.csproj -c Release -o /a
 FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:aec87aa74ddf129da573fa69f42f229a23c953a1c6fdecedea1aa6b1fe147d76 AS runtime
 
 ARG NODEJS_MAJOR=22
-ARG MERMAID_CLI_VERSION=12.0.0
-ARG DRAWIO_VERSION=32.6.1
+ARG MERMAID_CLI_VERSION=12.2.0
+ARG DRAWIO_VERSION=32.7.4
 ARG TARGETARCH
 
 # Dependabot tracks Docker base image updates (FROM).
