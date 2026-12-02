@@ -208,7 +208,10 @@ public sealed class FileSystemLoadStep : IPipelineStep
 
         Directory.CreateDirectory(targetDir);
         await File.WriteAllTextAsync(targetPath, doc.Content, ct);
-        _logger.Information("Saved '{Title}' → {Path}", doc.Title, targetPath);
+        var sanitizedLogPath = targetPath
+            .Replace("\r", string.Empty, StringComparison.Ordinal)
+            .Replace("\n", string.Empty, StringComparison.Ordinal);
+        _logger.Information("Saved '{Title}' → {Path}", doc.Title, sanitizedLogPath);
 
         await DownloadAttachmentsAsync(doc, targetDir, downloadedAttachments, ct);
         return planItem;

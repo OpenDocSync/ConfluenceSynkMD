@@ -313,13 +313,13 @@ public static class WebUiServer
                     return Results.BadRequest(new UiPlanResponse(false, "Workspace path is required.", null, 0));
                 }
 
-                var spaceKey = string.IsNullOrWhiteSpace(req.SpaceKey) ? "LOCAL" : req.SpaceKey.Trim();
+                var spaceKey = string.IsNullOrWhiteSpace(req.SpaceKey) ? "LOCAL" : SanitizeSingleLine(req.SpaceKey);
                 var options = new SyncOptions(
                     Mode: mode,
-                    Path: req.Path.Trim(),
+                    Path: SanitizeSingleLine(req.Path),
                     ConfluenceSpaceKey: spaceKey,
-                    ConfluenceParentId: string.IsNullOrWhiteSpace(req.ParentId) ? null : req.ParentId.Trim(),
-                    RootPage: string.IsNullOrWhiteSpace(req.RootPage) ? null : req.RootPage.Trim(),
+                    ConfluenceParentId: string.IsNullOrWhiteSpace(req.ParentId) ? null : SanitizeSingleLine(req.ParentId),
+                    RootPage: string.IsNullOrWhiteSpace(req.RootPage) ? null : SanitizeSingleLine(req.RootPage),
                     KeepHierarchy: req.KeepHierarchy,
                     SkipUpdate: req.SkipUpdate,
                     LocalOnly: mode == SyncMode.LocalExport,
@@ -405,7 +405,14 @@ public static class WebUiServer
                     return Results.BadRequest(new { error = "Workspace path is required." });
                 }
 
-                var started = runManager.StartRun(req);
+                var sanitizedReq = req with
+                {
+                    Path = SanitizeSingleLine(req.Path),
+                    SpaceKey = SanitizeSingleLine(req.SpaceKey),
+                    ParentId = string.IsNullOrWhiteSpace(req.ParentId) ? null : SanitizeSingleLine(req.ParentId),
+                    RootPage = string.IsNullOrWhiteSpace(req.RootPage) ? null : SanitizeSingleLine(req.RootPage)
+                };
+                var started = runManager.StartRun(sanitizedReq);
                 return Results.Accepted($"/api/sync/runs/{started.RunId}", started);
             }
             catch (ArgumentException ex)
@@ -494,6 +501,11 @@ public static class WebUiServer
 
     internal static bool IsMaskedPlaceholder(string value) =>
         value.Contains('•', StringComparison.Ordinal);
+
+    internal static string SanitizeSingleLine(string value) =>
+        value.Trim()
+            .Replace("\r", string.Empty, StringComparison.Ordinal)
+            .Replace("\n", string.Empty, StringComparison.Ordinal);
 
     internal static bool IsAllowedLocalOrigin(string origin, HostString requestHost)
     {
