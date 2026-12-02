@@ -2,18 +2,22 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using Serilog;
+using SkiaSharp;
+using Svg.Skia;
+using NativeMermaider = Mermaider.MermaidRenderer;
 
 namespace ConfluenceSynkMD.Services;
 
 /// <summary>
-/// Renders Mermaid diagram source code to PNG images using
-/// @mermaid-js/mermaid-cli (mmdc).
-///
-/// Requires mmdc to be installed and available on PATH.
-/// In containers, Puppeteer sandbox is disabled via generated config.
+/// Renders Mermaid diagrams to PNG images (and SVG strings).
+/// Uses the pure-C# <c>Mermaider</c> layout engine + <c>Svg.Skia</c> rasterizer by default
+/// (zero Node.js / Chromium dependency, ~10 ms per diagram). If an unsupported diagram syntax
+/// fails native rendering and <c>mmdc</c> (<c>@mermaid-js/mermaid-cli</c>) is installed on PATH,
+/// it transparently falls back to <c>mmdc</c>.
 /// </summary>
 public sealed class MermaidRenderer : IMermaidRenderer
 {
+    private const float RasterScale = 2f;
     private readonly ILogger _logger;
 
     public MermaidRenderer(ILogger logger)
@@ -28,9 +32,88 @@ public sealed class MermaidRenderer : IMermaidRenderer
     public async Task<(byte[] PngBytes, string FileName)> RenderToPngAsync(
         string mermaidSource, CancellationToken ct = default)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(mermaidSource);
+        ct.ThrowIfCancellationRequested();
+
         var hash = ComputeShortHash(mermaidSource);
         var fileName = $"mermaid-{hash}.png";
 
+        Exception? nativeException = null;
+        try
+        {
+            var nativePng = RenderNativeToPng(mermaidSource);
+            if (nativePng is { Length: > 0 })
+            {
+                _logger.Information("Rendered Mermaid diagram '{FileName}' natively ({Size} bytes).",
+                    fileName, nativePng.Length);
+                return (nativePng, fileName);
+            }
+        }
+        catch (Exception ex)
+        {
+            nativeException = ex;
+            _logger.Debug(ex, "Native Mermaider rendering failed for '{FileName}'; checking mmdc fallback.", fileName);
+        }
+
+        if (IsCommandAvailable("mmdc"))
+        {
+            return await RenderWithMmdcAsync(mermaidSource, hash, fileName, ct);
+        }
+
+        throw new InvalidOperationException(
+            $"Native Mermaid rendering failed ({nativeException?.Message ?? "empty output"}) and mmdc is not available on PATH. " +
+            "Verify diagram syntax, configure CONFLUENCE__KROKIURL, or install @mermaid-js/mermaid-cli.",
+            nativeException);
+    }
+
+    /// <summary>
+    /// Renders Mermaid source directly to an SVG markup string via native C# Mermaider.
+    /// Used by the embedded Web UI for instant crisp diagram previews.
+    /// </summary>
+    public static string RenderNativeToSvg(string mermaidSource)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(mermaidSource);
+        return NativeMermaider.RenderSvg(mermaidSource);
+    }
+
+    internal static byte[] RenderNativeToPng(string mermaidSource)
+    {
+        var svg = RenderNativeToSvg(mermaidSource);
+        return RasterizeSvgToPng(svg);
+    }
+
+    internal static byte[] RasterizeSvgToPng(string svg)
+    {
+        using var skSvg = new SKSvg();
+        using var picture = skSvg.FromSvg(svg);
+        if (picture is null)
+        {
+            throw new InvalidOperationException("Svg.Skia failed to parse rendered Mermaid SVG.");
+        }
+
+        using var ms = new MemoryStream();
+        var encoded = picture.ToImage(
+            ms,
+            SKColors.White,
+            SKEncodedImageFormat.Png,
+            quality: 100,
+            scaleX: RasterScale,
+            scaleY: RasterScale,
+            SKColorType.Rgba8888,
+            SKAlphaType.Premul,
+            SKColorSpace.CreateSrgb());
+
+        if (!encoded || ms.Length == 0)
+        {
+            throw new InvalidOperationException("Svg.Skia failed to encode Mermaid SVG to PNG.");
+        }
+
+        return ms.ToArray();
+    }
+
+    private async Task<(byte[] PngBytes, string FileName)> RenderWithMmdcAsync(
+        string mermaidSource, string hash, string fileName, CancellationToken ct)
+    {
         var tempDir = Path.Combine(Path.GetTempPath(), "ConfluenceSynkMD-mermaid");
         Directory.CreateDirectory(tempDir);
 
@@ -40,30 +123,26 @@ public sealed class MermaidRenderer : IMermaidRenderer
 
         try
         {
-            // Write Mermaid source to temp file
             await File.WriteAllTextAsync(inputFile, mermaidSource, ct);
 
-            // Create puppeteer config (no-sandbox only when running in container)
             var puppeteerConfigJson = IsRunningInContainer()
                 ? """{"args": ["--no-sandbox", "--disable-setuid-sandbox"]}"""
                 : "{}";
             await File.WriteAllTextAsync(puppeteerConfig, puppeteerConfigJson, ct);
 
-            // Determine how to invoke mmdc from PATH.
-            var (command, args) = ResolveMmdc(inputFile, outputFile, puppeteerConfig);
+            var mmdcArgs = $"-i \"{inputFile}\" -o \"{outputFile}\" -b transparent --scale 2 -p \"{puppeteerConfig}\"";
 
             var psi = new ProcessStartInfo
             {
-                FileName = command,
-                Arguments = args,
+                FileName = "mmdc",
+                Arguments = mmdcArgs,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
 
-            _logger.Debug("Rendering Mermaid diagram '{FileName}': {Cmd} {Args}",
-                fileName, command, args);
+            _logger.Debug("Falling back to mmdc for '{FileName}': mmdc {Args}", fileName, mmdcArgs);
 
             using var process = Process.Start(psi)
                 ?? throw new InvalidOperationException(
@@ -77,8 +156,8 @@ public sealed class MermaidRenderer : IMermaidRenderer
             if (process.ExitCode != 0)
             {
                 _logger.Error(
-                    "mmdc failed (exit {Code}):\ncommand: {Cmd} {Args}\nstdout: {Out}\nstderr: {Err}",
-                    process.ExitCode, command, args, stdout.Trim(), stderr.Trim());
+                    "mmdc failed (exit {Code}):\nstdout: {Out}\nstderr: {Err}",
+                    process.ExitCode, stdout.Trim(), stderr.Trim());
                 throw new InvalidOperationException(
                     $"mmdc rendering failed (exit {process.ExitCode}): {stderr.Trim()}");
             }
@@ -90,7 +169,7 @@ public sealed class MermaidRenderer : IMermaidRenderer
             }
 
             var pngBytes = await File.ReadAllBytesAsync(outputFile, ct);
-            _logger.Information("Rendered Mermaid diagram '{FileName}' ({Size} bytes).",
+            _logger.Information("Rendered Mermaid diagram '{FileName}' via mmdc fallback ({Size} bytes).",
                 fileName, pngBytes.Length);
 
             return (pngBytes, fileName);
@@ -101,25 +180,6 @@ public sealed class MermaidRenderer : IMermaidRenderer
             TryDelete(outputFile);
             TryDelete(puppeteerConfig);
         }
-    }
-
-    /// <summary>
-    /// Resolves the correct way to invoke mmdc depending on the environment.
-    /// </summary>
-    private static (string Command, string Args) ResolveMmdc(
-        string inputFile, string outputFile, string puppeteerConfig)
-    {
-        var mmdcArgs = $"-i \"{inputFile}\" -o \"{outputFile}\" -b transparent --scale 2 -p \"{puppeteerConfig}\"";
-
-        // mmdc must be available on PATH.
-        if (IsCommandAvailable("mmdc"))
-        {
-            return ("mmdc", mmdcArgs);
-        }
-
-        throw new InvalidOperationException(
-            "mmdc is not available on PATH. Install @mermaid-js/mermaid-cli first (for example: npm install -g @mermaid-js/mermaid-cli).",
-            innerException: null);
     }
 
     private static bool IsRunningInContainer()

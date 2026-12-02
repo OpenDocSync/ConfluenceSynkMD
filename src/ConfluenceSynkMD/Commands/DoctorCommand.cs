@@ -3,20 +3,21 @@ using Serilog;
 
 namespace ConfluenceSynkMD.Commands;
 
+/// <summary>Structured result for a single doctor check, shared by CLI output and Web UI <c>/api/status</c>.</summary>
+public sealed record DoctorCheckItem(string Name, string Status, bool Ok, string? Detail);
+
+/// <summary>Structured summary produced by <see cref="DoctorCommand.RunReportAsync"/>.</summary>
+public sealed record DoctorReport(string Profile, bool AllOk, IReadOnlyList<DoctorCheckItem> Checks);
+
 /// <summary>
 /// `confluencesynkmd doctor [--renderers-only]` — runtime self-test.
-/// Renders a small canary diagram via each external-process renderer
-/// (Mermaid, Draw.io, PlantUML, LaTeX) and probes the configured Confluence
-/// instance via <see cref="IConfluenceHealthCheck"/>.
+/// Renders a small canary diagram via each active renderer (native C# Mermaid &amp; LaTeX
+/// in every profile, plus Draw.io &amp; PlantUML in <c>full</c> or via Kroki) and probes the
+/// configured Confluence instance via <see cref="IConfluenceHealthCheck"/>.
 ///
 /// Exit codes:
 ///   0 — every check passed.
 ///   1 — at least one check failed.
-///
-/// The release-container.yml smoke step calls this command with
-/// <c>--renderers-only</c> against the freshly-built image to gate the push.
-/// Plain <c>doctor</c> (no flag) is for end-users who want to verify their
-/// container + auth before doing a real upload.
 /// </summary>
 public sealed class DoctorCommand
 {
@@ -54,26 +55,45 @@ public sealed class DoctorCommand
 
     public async Task<int> RunAsync(bool renderersOnly, string? profile, CancellationToken ct = default)
     {
+        var report = await RunReportAsync(renderersOnly, profile, ct);
+
+        _stdout.WriteLine();
+        _stdout.WriteLine($"ConfluenceSynkMD doctor — runtime self-test (profile: {report.Profile})");
+        _stdout.WriteLine(new string('-', 47));
+        foreach (var check in report.Checks)
+        {
+            _stdout.WriteLine($"  {check.Status}  {check.Name}");
+            if (!string.IsNullOrEmpty(check.Detail))
+            {
+                _stdout.WriteLine($"           {Indent(check.Detail, "           ")}");
+            }
+        }
+        _stdout.WriteLine();
+
+        return report.AllOk ? 0 : 1;
+    }
+
+    public async Task<DoctorReport> RunReportAsync(bool renderersOnly, string? profile = null, CancellationToken ct = default)
+    {
         var effectiveProfile = ResolveProfile(profile);
         var useKroki = _kroki?.IsConfigured == true;
-        var results = new List<(string Name, string Marker, bool Ok, string? Detail)>();
+        var results = new List<DoctorCheckItem>();
 
-        // Mermaid: active in standard/full, or via Kroki in slim
+        // Mermaid: built-in pure C# renderer in every profile, or Kroki when configured
         if (useKroki)
         {
             results.Add(await RunRendererCanaryAsync("Mermaid (Kroki)", async () =>
                 (await _kroki!.RenderAsync("mermaid", MermaidCanary, "png", ct)).ImageBytes));
         }
-        else if (effectiveProfile is "standard" or "full")
+        else
         {
             results.Add(await RunRendererCanaryAsync("Mermaid", async () =>
                 (await _mermaid.RenderToPngAsync(MermaidCanary, ct)).PngBytes));
         }
-        else
-        {
-            results.Add(("Mermaid", "[SKIP]", true,
-                "Not bundled in slim profile (set CONFLUENCE__KROKIURL or use :standard/:full)."));
-        }
+
+        // LaTeX: built-in pure C# CSharpMath renderer in every profile
+        results.Add(await RunRendererCanaryAsync("LaTeX", async () =>
+            (await _latex.RenderAsync(LatexCanary, ct)).ImageBytes));
 
         // Draw.io: active in full, or via Kroki
         if (useKroki)
@@ -88,7 +108,7 @@ public sealed class DoctorCommand
         }
         else
         {
-            results.Add(("Draw.io", "[SKIP]", true,
+            results.Add(new DoctorCheckItem("Draw.io", "[SKIP]", true,
                 $"Not bundled in {effectiveProfile} profile (set CONFLUENCE__KROKIURL or use :full)."));
         }
 
@@ -105,20 +125,8 @@ public sealed class DoctorCommand
         }
         else
         {
-            results.Add(("PlantUML", "[SKIP]", true,
+            results.Add(new DoctorCheckItem("PlantUML", "[SKIP]", true,
                 $"Not bundled in {effectiveProfile} profile (set CONFLUENCE__KROKIURL or use :full)."));
-        }
-
-        // LaTeX: active in full
-        if (effectiveProfile == "full")
-        {
-            results.Add(await RunRendererCanaryAsync("LaTeX", async () =>
-                (await _latex.RenderAsync(LatexCanary, ct)).ImageBytes));
-        }
-        else
-        {
-            results.Add(("LaTeX", "[SKIP]", true,
-                $"Not bundled in {effectiveProfile} profile (use :full for local LaTeX rendering)."));
         }
 
         if (!renderersOnly)
@@ -126,24 +134,10 @@ public sealed class DoctorCommand
             var health = await _healthCheck.CheckAsync(ct);
             var ok = health.Status == HealthCheckStatus.Healthy;
             var detail = string.IsNullOrEmpty(health.Detail) ? health.Message : $"{health.Message} {health.Detail}";
-            results.Add(("Confluence auth", ok ? "[ OK ]" : "[FAIL]", ok, detail));
+            results.Add(new DoctorCheckItem("Confluence auth", ok ? "[ OK ]" : "[FAIL]", ok, detail));
         }
 
-        // Print checklist
-        _stdout.WriteLine();
-        _stdout.WriteLine($"ConfluenceSynkMD doctor — runtime self-test (profile: {effectiveProfile})");
-        _stdout.WriteLine(new string('-', 47));
-        foreach (var (name, marker, _, detail) in results)
-        {
-            _stdout.WriteLine($"  {marker}  {name}");
-            if (!string.IsNullOrEmpty(detail))
-            {
-                _stdout.WriteLine($"           {Indent(detail, "           ")}");
-            }
-        }
-        _stdout.WriteLine();
-
-        return results.All(r => r.Ok) ? 0 : 1;
+        return new DoctorReport(effectiveProfile, results.All(r => r.Ok), results);
     }
 
     internal static string ResolveProfile(string? explicitProfile)
@@ -161,7 +155,7 @@ public sealed class DoctorCommand
         };
     }
 
-    private async Task<(string Name, string Marker, bool Ok, string? Detail)> RunRendererCanaryAsync(
+    private async Task<DoctorCheckItem> RunRendererCanaryAsync(
         string name,
         Func<Task<byte[]>> render)
     {
@@ -170,30 +164,22 @@ public sealed class DoctorCommand
             var bytes = await render();
             if (bytes is null || bytes.Length == 0)
             {
-                return (name, "[FAIL]", false, "Renderer returned 0 bytes.");
+                return new DoctorCheckItem(name, "[FAIL]", false, "Renderer returned 0 bytes.");
             }
-            return (name, "[ OK ]", true, null);
+            return new DoctorCheckItem(name, "[ OK ]", true, null);
         }
         catch (Exception ex)
         {
             _logger.Debug(ex, "Renderer canary {Renderer} failed.", name);
-            return (name, "[FAIL]", false, ex.Message);
+            return new DoctorCheckItem(name, "[FAIL]", false, ex.Message);
         }
     }
 
     private static string Indent(string text, string indent)
     {
-        // Indent every line after the first so multi-line errors line up under
-        // the marker column.
         var lines = text.Split('\n');
         return string.Join('\n' + indent, lines.Select(l => l.TrimEnd('\r')));
     }
-
-    // ── Renderer canary inputs ──────────────────────────────────────────────
-    // Kept tiny so the doctor command runs in seconds. Each input exercises
-    // the renderer's full pipeline (parse → spawn external process → read
-    // back image bytes) without producing visually meaningful output — we
-    // only assert the renderer doesn't blow up.
 
     private const string MermaidCanary =
         "graph TD\n  A-->B";
@@ -201,10 +187,6 @@ public sealed class DoctorCommand
     private const string PlantumlCanary =
         "@startuml\nA -> B\n@enduml";
 
-    // Real drawio-desktop will silently exit 0 without producing output when
-    // the input mxfile is missing the page-level attributes the editor would
-    // normally write (dx/dy/grid/pageWidth/pageHeight). This canary mirrors
-    // the exact shape diagrams.net writes for an empty new page.
     private const string DrawioCanary =
         "<mxfile host=\"app.diagrams.net\" version=\"22.0.0\">" +
         "<diagram name=\"Page-1\" id=\"doctor\">" +

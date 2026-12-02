@@ -11,6 +11,8 @@ public interface IConfluenceApiClient
 {
     // ─── Space ──────────────────────────────────────────────────────────────
     Task<ConfluenceSpace> GetSpaceByKeyAsync(string spaceKey, CancellationToken ct = default);
+    Task<IReadOnlyList<ConfluenceSpace>> GetSpacesAsync(CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<ConfluenceSpace>>(Array.Empty<ConfluenceSpace>());
 
     // ─── Pages ──────────────────────────────────────────────────────────────
     Task<ConfluencePage?> GetPageByIdAsync(string pageId, CancellationToken ct = default);

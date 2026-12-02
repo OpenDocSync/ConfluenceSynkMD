@@ -1,28 +1,25 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.RegularExpressions;
+using CSharpMath.SkiaSharp;
 using Serilog;
+using SkiaSharp;
 
 namespace ConfluenceSynkMD.Services;
 
 /// <summary>
-/// Renders LaTeX formulas to tightly-cropped transparent PNG images.
-/// Pipeline: <c>pdflatex</c> compiles a minimal <c>article</c> wrapper document
-/// (requiring only <c>texlive-latex-base</c> — not the massive <c>texlive-latex-extra</c>
-/// bundle needed for <c>standalone</c>), then <c>gs</c> (Ghostscript) computes the tight
-/// bounding box via <c>-sDEVICE=bbox</c> and rasterizes the cropped formula to PNG via
-/// <c>-sDEVICE=pngalpha</c>.
-///
-/// Both binaries are resolved from PATH by default; override either via
-/// the <c>LATEX_PDFLATEX_CMD</c> and <c>LATEX_GHOSTSCRIPT_CMD</c> environment
-/// variables. Each accepts either a bare binary name ("pdflatex") or a
-/// multi-token invocation ("xelatex --shell-escape") parsed via
-/// <see cref="RendererCommandResolver"/>.
+/// Renders LaTeX mathematical formulas to tightly-cropped PNG images.
+/// Uses pure-C# <c>CSharpMath.SkiaSharp</c> by default (zero TeX Live / Ghostscript
+/// dependency, ~5 ms per formula). If an expression uses non-math LaTeX packages that
+/// <c>CSharpMath</c> does not parse and <c>pdflatex</c> + <c>gs</c> are installed on PATH,
+/// it transparently falls back to <c>pdflatex</c> + Ghostscript.
 /// </summary>
 public sealed partial class LatexRenderer : ILatexRenderer
 {
     private const double BorderPoints = 2.0;
     private const int RasterDpi = 300;
+    private const float NativeFontSize = 36f;
+    private const int NativePaddingPx = 12;
     private readonly ILogger _logger;
 
     public LatexRenderer(ILogger logger)
@@ -39,6 +36,101 @@ public sealed partial class LatexRenderer : ILatexRenderer
     public async Task<(byte[] ImageBytes, string Format)> RenderAsync(
         string latexSource, CancellationToken ct = default)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(latexSource);
+        ct.ThrowIfCancellationRequested();
+
+        Exception? nativeException = null;
+        try
+        {
+            var nativeBytes = RenderNativeToPng(latexSource);
+            if (nativeBytes is { Length: > 0 })
+            {
+                _logger.Debug("LaTeX formula rendered natively via CSharpMath: {Size} bytes.", nativeBytes.Length);
+                return (nativeBytes, "png");
+            }
+        }
+        catch (Exception ex)
+        {
+            nativeException = ex;
+            _logger.Debug(ex, "Native CSharpMath LaTeX rendering failed; checking pdflatex fallback.");
+        }
+
+        // Optional fallback to external pdflatex + ghostscript when explicitly available
+        var pdflatex = ResolvePdflatexCommand();
+        if (IsCommandAvailable(pdflatex.FileName))
+        {
+            return await RenderWithPdflatexAsync(latexSource, pdflatex, ct);
+        }
+
+        throw new InvalidOperationException(
+            $"Native LaTeX rendering failed ({nativeException?.Message ?? "unsupported syntax"}) and pdflatex is not available on PATH.",
+            nativeException);
+    }
+
+    internal static byte[] RenderNativeToPng(string latexSource)
+    {
+        var normalized = NormalizeLatexFormula(latexSource);
+        var painter = new MathPainter
+        {
+            LaTeX = normalized,
+            FontSize = NativeFontSize,
+            TextColor = SKColors.Black,
+            AntiAlias = true
+        };
+
+        if (!string.IsNullOrWhiteSpace(painter.ErrorMessage))
+        {
+            throw new InvalidOperationException($"CSharpMath parse error: {painter.ErrorMessage}");
+        }
+
+        var bounds = painter.Measure();
+        var width = Math.Max(1, (int)Math.Ceiling(bounds.Width) + (NativePaddingPx * 2));
+        var height = Math.Max(1, (int)Math.Ceiling(bounds.Height) + (NativePaddingPx * 2));
+
+        using var surface = SKSurface.Create(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Premul));
+        if (surface is null)
+        {
+            throw new InvalidOperationException("Failed to allocate SkiaSharp surface for LaTeX formula.");
+        }
+
+        var canvas = surface.Canvas;
+        canvas.Clear(SKColors.Transparent);
+
+        // Position formula tightly inside the padded surface using measured bounds offset
+        var x = NativePaddingPx - bounds.Left;
+        var y = NativePaddingPx - bounds.Top;
+        painter.Draw(canvas, new SKPoint(x, y));
+        canvas.Flush();
+
+        using var image = surface.Snapshot();
+        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+        if (data is null || data.Size == 0)
+        {
+            throw new InvalidOperationException("Failed to encode LaTeX formula surface to PNG.");
+        }
+
+        return data.ToArray();
+    }
+
+    internal static string NormalizeLatexFormula(string formula)
+    {
+        var trimmed = formula.Trim();
+        if (trimmed.StartsWith("$$", StringComparison.Ordinal) && trimmed.EndsWith("$$", StringComparison.Ordinal) && trimmed.Length > 4)
+        {
+            return trimmed[2..^2].Trim();
+        }
+        if (trimmed.StartsWith('$') && trimmed.EndsWith('$') && trimmed.Length > 2)
+        {
+            return trimmed[1..^1].Trim();
+        }
+        return trimmed;
+    }
+
+    private async Task<(byte[] ImageBytes, string Format)> RenderWithPdflatexAsync(
+        string latexSource,
+        (string FileName, string ArgsPrefix) pdflatex,
+        CancellationToken ct)
+    {
         var tempDir = Path.Combine(Path.GetTempPath(), "ConfluenceSynkMD-latex");
         Directory.CreateDirectory(tempDir);
 
@@ -48,19 +140,15 @@ public sealed partial class LatexRenderer : ILatexRenderer
 
         try
         {
-            // Wrap formula in minimal LaTeX document (uses base article class — no texlive-latex-extra required)
             var texContent = WrapInDocument(latexSource);
             await File.WriteAllTextAsync(texFile, texContent, ct);
 
-            // Step 1: Compile LaTeX to PDF.
-            var pdflatex = ResolvePdflatexCommand();
             var pdflatexCallArgs = $"-interaction=nonstopmode -output-directory=\"{tempDir}\" \"{texFile}\"";
             await RunProcessAsync(
                 pdflatex.FileName,
                 RendererCommandResolver.CombineArgs(pdflatex.ArgsPrefix, pdflatexCallArgs),
                 ct);
 
-            // Step 2: Detect tight ink bounding box via Ghostscript bbox device, then rasterize cropped PNG.
             if (File.Exists(pdfFile))
             {
                 var gs = ResolveGhostscriptCommand();
@@ -84,7 +172,7 @@ public sealed partial class LatexRenderer : ILatexRenderer
             }
 
             var imageBytes = await File.ReadAllBytesAsync(pngFile, ct);
-            _logger.Debug("LaTeX formula rendered: {Size} bytes.", imageBytes.Length);
+            _logger.Debug("LaTeX formula rendered via pdflatex fallback: {Size} bytes.", imageBytes.Length);
             return (imageBytes, "png");
         }
         finally
@@ -170,6 +258,29 @@ $" + formula + @"$
         return !string.IsNullOrWhiteSpace(envCmd)
             ? RendererCommandResolver.Parse(envCmd)
             : ("gs", string.Empty);
+    }
+
+    private static bool IsCommandAvailable(string command)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = OperatingSystem.IsWindows() ? "where.exe" : "which",
+                Arguments = command,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            using var process = Process.Start(psi);
+            process?.WaitForExit(3000);
+            return process?.ExitCode == 0;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static async Task<(string Stdout, string Stderr)> RunProcessAsync(

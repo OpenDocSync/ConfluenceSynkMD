@@ -106,26 +106,28 @@ public sealed class DoctorCommandTests
     }
 
     [Fact]
-    public async Task SlimProfile_SkipsLocalRenderers_AndExitsZero()
+    public async Task SlimProfile_RunsNativeMermaidAndLatex_SkipsDrawioAndPlantUml_AndExitsZero()
     {
         var (sut, mermaid, drawio, plantuml, latex, _, stdout) = CreateSut();
 
         var exit = await sut.RunAsync(renderersOnly: true, profile: "slim");
 
         exit.Should().Be(0);
-        await mermaid.DidNotReceive().RenderToPngAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await mermaid.Received(1).RenderToPngAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await latex.Received(1).RenderAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
         await drawio.DidNotReceive().RenderAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
         await plantuml.DidNotReceive().RenderAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
-        await latex.DidNotReceive().RenderAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
 
         var output = stdout.ToString();
         output.Should().Contain("profile: slim");
-        output.Should().Contain("[SKIP]  Mermaid");
+        output.Should().Contain("[ OK ]  Mermaid");
+        output.Should().Contain("[ OK ]  LaTeX");
         output.Should().Contain("[SKIP]  Draw.io");
+        output.Should().Contain("[SKIP]  PlantUML");
     }
 
     [Fact]
-    public async Task StandardProfile_ExercisesMermaidOnly_AndSkipsOthers()
+    public async Task StandardProfile_ExercisesMermaidAndLatex_AndSkipsDrawioAndPlantUml()
     {
         var (sut, mermaid, drawio, plantuml, latex, _, stdout) = CreateSut();
 
@@ -133,26 +135,26 @@ public sealed class DoctorCommandTests
 
         exit.Should().Be(0);
         await mermaid.Received(1).RenderToPngAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await latex.Received(1).RenderAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
         await drawio.DidNotReceive().RenderAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
         await plantuml.DidNotReceive().RenderAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
-        await latex.DidNotReceive().RenderAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
 
         var output = stdout.ToString();
         output.Should().Contain("[ OK ]  Mermaid");
+        output.Should().Contain("[ OK ]  LaTeX");
         output.Should().Contain("[SKIP]  Draw.io");
         output.Should().Contain("[SKIP]  PlantUML");
-        output.Should().Contain("[SKIP]  LaTeX");
     }
 
     [Fact]
-    public async Task SlimProfile_WithKrokiConfigured_ExercisesKrokiRenderers()
+    public async Task SlimProfile_WithKrokiConfigured_ExercisesKrokiAndNativeLatex()
     {
         var kroki = Substitute.For<IKrokiDiagramRenderer>();
         kroki.IsConfigured.Returns(true);
         kroki.RenderAsync(Arg.Any<string>(), Arg.Any<string>(), "png", Arg.Any<CancellationToken>())
             .Returns((FakePng, "png"));
 
-        var (sut, mermaid, drawio, plantuml, _, _, stdout) = CreateSut(kroki);
+        var (sut, mermaid, drawio, plantuml, latex, _, stdout) = CreateSut(kroki);
 
         var exit = await sut.RunAsync(renderersOnly: true, profile: "slim");
 
@@ -160,6 +162,7 @@ public sealed class DoctorCommandTests
         await kroki.Received(1).RenderAsync("mermaid", Arg.Any<string>(), "png", Arg.Any<CancellationToken>());
         await kroki.Received(1).RenderAsync("diagramsnet", Arg.Any<string>(), "png", Arg.Any<CancellationToken>());
         await kroki.Received(1).RenderAsync("plantuml", Arg.Any<string>(), "png", Arg.Any<CancellationToken>());
+        await latex.Received(1).RenderAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
         await mermaid.DidNotReceive().RenderToPngAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
         await drawio.DidNotReceive().RenderAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
         await plantuml.DidNotReceive().RenderAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
@@ -168,7 +171,7 @@ public sealed class DoctorCommandTests
         output.Should().Contain("[ OK ]  Mermaid (Kroki)");
         output.Should().Contain("[ OK ]  Draw.io (Kroki)");
         output.Should().Contain("[ OK ]  PlantUML (Kroki)");
-        output.Should().Contain("[SKIP]  LaTeX");
+        output.Should().Contain("[ OK ]  LaTeX");
     }
 
     [Fact]

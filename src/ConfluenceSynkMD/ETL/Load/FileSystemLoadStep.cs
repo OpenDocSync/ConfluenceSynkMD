@@ -32,30 +32,44 @@ public sealed class FileSystemLoadStep : IPipelineStep
     {
         var sw = Stopwatch.StartNew();
         var rootPath = context.Options.Path;
-        Directory.CreateDirectory(rootPath);
+        if (!context.Options.DryRun)
+        {
+            Directory.CreateDirectory(rootPath);
+        }
 
         var downloadedAttachments = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var planItems = new List<PagePlanItem>(context.TransformedDocuments.Count);
+        var totalDocs = context.TransformedDocuments.Count;
+        var index = 0;
 
         foreach (var doc in context.TransformedDocuments)
         {
             ct.ThrowIfCancellationRequested();
+            index++;
 
             try
             {
-                await SaveDocumentAsync(doc, rootPath, downloadedAttachments, context, ct);
+                var planItem = await SaveDocumentAsync(doc, rootPath, downloadedAttachments, context, ct);
+                if (planItem is not null)
+                {
+                    planItems.Add(planItem);
+                }
                 context.LoadedCount++;
+                context.OnProgress?.Invoke(StepName, $"{planItem?.ChangeKind ?? PageChangeKind.Skip}: '{doc.Title}'", index, totalDocs);
             }
             catch (Exception ex)
             {
                 context.FailedCount++;
                 _logger.Error(ex, "Failed to save '{Title}'. Continuing.", doc.Title);
+                context.OnProgress?.Invoke(StepName, $"Error on '{doc.Title}': {ex.Message}", index, totalDocs);
             }
         }
 
+        context.Plan = new SyncPlan(context.Options.Mode, context.Options.ConfluenceSpaceKey, planItems);
         sw.Stop();
 
-        _logger.Information("Download complete: {Success} saved, {Errors} failed.",
-            context.LoadedCount, context.FailedCount);
+        _logger.Information("Download {Mode} complete: {Success} processed, {Errors} failed.",
+            context.Options.DryRun ? "dry-run" : "sync", context.LoadedCount, context.FailedCount);
 
         if (context.LoadedCount == 0 && context.FailedCount > 0)
         {
@@ -74,93 +88,130 @@ public sealed class FileSystemLoadStep : IPipelineStep
         return PipelineResult.Success(StepName, context.LoadedCount, sw.Elapsed);
     }
 
-    private async Task SaveDocumentAsync(
+    private async Task<PagePlanItem?> SaveDocumentAsync(
         ConvertedDocument doc,
         string rootPath,
         HashSet<string> downloadedAttachments,
         TranslationBatchContext context,
         CancellationToken ct)
     {
+        string targetPath;
+        string targetDir;
+        string relativeTarget;
+
         // ── Strategy 1: Use persisted source-path for exact round-trip reconstruction ──
         if (doc.OriginalSourcePath is not null)
         {
             var normalizedPath = doc.OriginalSourcePath.Replace('/', Path.DirectorySeparatorChar);
-            var targetPath = Path.Combine(rootPath, normalizedPath);
-            var targetDir = Path.GetDirectoryName(targetPath)!;
-            Directory.CreateDirectory(targetDir);
+            targetPath = Path.Combine(rootPath, normalizedPath);
+            targetDir = Path.GetDirectoryName(targetPath)!;
+            relativeTarget = doc.OriginalSourcePath.Replace('\\', '/');
 
-            await File.WriteAllTextAsync(targetPath, doc.Content, ct);
-            _logger.Information("Saved '{Title}' → {Path} (from source-path)", doc.Title, targetPath);
-
-            // Register for child lookups
             if (doc.Metadata.PageId is not null)
                 context.PageIdCache[doc.Metadata.PageId] = targetDir;
-
-            await DownloadAttachmentsAsync(doc, targetDir, downloadedAttachments, ct);
-            return;
-        }
-
-        // ── Strategy 2: Slug-based fallback (legacy pages without metadata) ──
-        _logger.Debug("No source-path metadata for '{Title}', using slug fallback.", doc.Title);
-
-        // Root page without any source mapping: don't write as file, only register for child lookups
-        if (doc.ParentPageId is null && doc.HasChildren && doc.OriginalFilename is null)
-        {
-            if (doc.Metadata.PageId is not null)
-                context.PageIdCache[doc.Metadata.PageId] = rootPath;
-            _logger.Information("Skipped root page '{Title}' (no source-path, virtual root).", doc.Title);
-            return;
-        }
-
-        var slug = SlugGenerator.GenerateSlug(doc.Title);
-        // Use original filename from metadata if available, else fall back to slug
-        var fileBaseName = doc.OriginalFilename is not null
-            ? Path.GetFileNameWithoutExtension(doc.OriginalFilename)
-            : slug;
-
-        // Determine the parent directory
-        string parentDir;
-        if (doc.ParentPageId is not null && context.PageIdCache.TryGetValue(doc.ParentPageId, out var parentPath))
-        {
-            parentDir = parentPath;
         }
         else
         {
-            parentDir = rootPath;
-        }
+            // ── Strategy 2: Slug-based fallback (legacy pages without metadata) ──
+            _logger.Debug("No source-path metadata for '{Title}', using slug fallback.", doc.Title);
 
-        string filePath;
-        string docDir;
-
-        if (doc.HasChildren)
-        {
-            // This page has children → create a subdirectory and write as index.md
-            docDir = Path.Combine(parentDir, slug);
-            Directory.CreateDirectory(docDir);
-            filePath = Path.Combine(docDir, "index.md");
-
-            // Register directory for children to find
-            if (doc.Metadata.PageId is not null)
-                context.PageIdCache[doc.Metadata.PageId] = docDir;
-        }
-        else
-        {
-            // Leaf page → write as <fileBaseName>.md in parent directory
-            docDir = parentDir;
-            filePath = Path.Combine(parentDir, $"{fileBaseName}.md");
-
-            // Handle filename collisions
-            var counter = 1;
-            while (File.Exists(filePath))
+            if (doc.ParentPageId is null && doc.HasChildren && doc.OriginalFilename is null)
             {
-                filePath = Path.Combine(parentDir, $"{fileBaseName}-{counter++}.md");
+                if (doc.Metadata.PageId is not null)
+                    context.PageIdCache[doc.Metadata.PageId] = rootPath;
+                _logger.Information("Skipped root page '{Title}' (no source-path, virtual root).", doc.Title);
+                return new PagePlanItem(
+                    Title: doc.Title,
+                    SourcePath: doc.SourcePath,
+                    ChangeKind: PageChangeKind.Skip,
+                    ExistingPageId: doc.Metadata.PageId,
+                    CurrentVersion: null,
+                    AddedLines: 0,
+                    RemovedLines: 0,
+                    AttachmentCount: doc.Attachments.Count,
+                    DiffLines: Array.Empty<DiffLine>());
             }
+
+            var slug = SlugGenerator.GenerateSlug(doc.Title);
+            var fileBaseName = doc.OriginalFilename is not null
+                ? Path.GetFileNameWithoutExtension(doc.OriginalFilename)
+                : slug;
+
+            var parentDir = doc.ParentPageId is not null && context.PageIdCache.TryGetValue(doc.ParentPageId, out var parentPath)
+                ? parentPath
+                : rootPath;
+
+            if (doc.HasChildren)
+            {
+                targetDir = Path.Combine(parentDir, slug);
+                targetPath = Path.Combine(targetDir, "index.md");
+                if (doc.Metadata.PageId is not null)
+                    context.PageIdCache[doc.Metadata.PageId] = targetDir;
+            }
+            else
+            {
+                targetDir = parentDir;
+                targetPath = Path.Combine(parentDir, $"{fileBaseName}.md");
+                if (!context.Options.DryRun)
+                {
+                    var counter = 1;
+                    while (File.Exists(targetPath))
+                    {
+                        targetPath = Path.Combine(parentDir, $"{fileBaseName}-{counter++}.md");
+                    }
+                }
+            }
+
+            relativeTarget = Path.GetRelativePath(rootPath, targetPath).Replace('\\', '/');
         }
 
-        await File.WriteAllTextAsync(filePath, doc.Content, ct);
-        _logger.Information("Saved '{Title}' → {Path}", doc.Title, filePath);
+        var existsOnDisk = File.Exists(targetPath);
+        var existingContent = existsOnDisk ? await File.ReadAllTextAsync(targetPath, ct) : string.Empty;
+        var isUnchanged = existsOnDisk && string.Equals(existingContent, doc.Content, StringComparison.Ordinal);
 
-        await DownloadAttachmentsAsync(doc, docDir, downloadedAttachments, ct);
+        var (diffLines, addedLines, removedLines) = !existsOnDisk
+            ? LineDiffEngine.ComputeDiff(string.Empty, doc.Content)
+            : isUnchanged
+                ? (Array.Empty<DiffLine>(), 0, 0)
+                : LineDiffEngine.ComputeDiff(existingContent, doc.Content);
+
+        var changeKind = !existsOnDisk
+            ? PageChangeKind.Create
+            : isUnchanged
+                ? PageChangeKind.Unchanged
+                : PageChangeKind.Update;
+
+        var planItem = new PagePlanItem(
+            Title: doc.Title,
+            SourcePath: relativeTarget,
+            ChangeKind: changeKind,
+            ExistingPageId: doc.Metadata.PageId,
+            CurrentVersion: null,
+            AddedLines: addedLines,
+            RemovedLines: removedLines,
+            AttachmentCount: doc.Attachments.Count,
+            DiffLines: diffLines,
+            OldContent: existingContent,
+            NewContent: doc.Content,
+            SourceMarkdown: doc.Content,
+            Attachments: doc.Attachments.Select(a => a.FileName).ToList());
+
+        if (context.Options.DryRun)
+        {
+            return planItem;
+        }
+
+        if (!context.IsSelected(relativeTarget) && !context.IsSelected(doc.SourcePath))
+        {
+            return planItem with { ChangeKind = PageChangeKind.Skip };
+        }
+
+        Directory.CreateDirectory(targetDir);
+        await File.WriteAllTextAsync(targetPath, doc.Content, ct);
+        _logger.Information("Saved '{Title}' → {Path}", doc.Title, targetPath);
+
+        await DownloadAttachmentsAsync(doc, targetDir, downloadedAttachments, ct);
+        return planItem;
     }
 
     /// <summary>Downloads attachments into img/ inside the given directory.</summary>

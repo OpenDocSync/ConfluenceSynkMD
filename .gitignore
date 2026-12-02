@@ -62,3 +62,8 @@ site/
 # Local build/coverage artifacts
 build.warnings.log
 coverage.cobertura.xml
+
+# Embedded Web UI build outputs & dependencies
+node_modules/
+*.tsbuildinfo
+src/ConfluenceSynkMD/wwwroot/

@@ -8,6 +8,7 @@ using ConfluenceSynkMD.ETL.Load;
 using ConfluenceSynkMD.ETL.Transform;
 using ConfluenceSynkMD.Models;
 using ConfluenceSynkMD.Services;
+using ConfluenceSynkMD.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Serilog;
@@ -344,11 +345,71 @@ initCommand.SetAction(async (parseResult, ct) =>
     return await init.RunAsync(nonInteractive, configOut, ct);
 });
 
+// `ui` launches the embedded ASP.NET Core 11 local Web UI & API server.
+var uiHostOption = new Option<string>("--host");
+uiHostOption.Description = "Host interface to bind (default: 127.0.0.1; use 0.0.0.0 inside Docker).";
+uiHostOption.DefaultValueFactory = _ =>
+    string.Equals(Environment.GetEnvironmentVariable("DOTNET_RUNNING_IN_CONTAINER"), "true", StringComparison.OrdinalIgnoreCase)
+        ? "0.0.0.0"
+        : "127.0.0.1";
+
+var uiPortOption = new Option<int>("--port");
+uiPortOption.Description = "TCP port for the embedded Web UI (default: 5080).";
+uiPortOption.DefaultValueFactory = _ => 5080;
+
+var uiPathOption = new Option<string>("--path");
+uiPathOption.Description = "Default local Markdown workspace directory (default: current directory).";
+uiPathOption.DefaultValueFactory = _ => Directory.GetCurrentDirectory();
+
+var uiOpenOption = new Option<bool>("--open");
+uiOpenOption.Description = "Open the Web UI automatically in your default browser.";
+
+var uiCommand = new Command("ui", "Start the embedded local Web UI for interactive sync planning, diffs, and execution.");
+uiCommand.Options.Add(uiHostOption);
+uiCommand.Options.Add(uiPortOption);
+uiCommand.Options.Add(uiPathOption);
+uiCommand.Options.Add(uiOpenOption);
+uiCommand.Options.Add(configOption);
+uiCommand.Options.Add(krokiUrlOption);
+uiCommand.SetAction(async (parseResult, ct) =>
+{
+    var uiHost = parseResult.GetValue(uiHostOption)!;
+    var uiPort = parseResult.GetValue(uiPortOption);
+    var uiPath = parseResult.GetValue(uiPathOption)!;
+    var uiOpen = parseResult.GetValue(uiOpenOption);
+    var cliKroki = parseResult.GetValue(krokiUrlOption);
+    if (cliKroki is not null)
+    {
+        builder.Configuration["Confluence:KrokiUrl"] = cliKroki;
+    }
+
+    var launchOptions = new WebUiLaunchOptions(
+        Host: uiHost,
+        Port: uiPort,
+        WorkspacePath: uiPath,
+        ConfigPath: configPath,
+        OpenBrowser: uiOpen);
+
+    await using var webApp = WebUiServer.BuildApp(launchOptions, builder.Configuration, Log.Logger);
+    var browseHost = uiHost == "0.0.0.0" ? "localhost" : uiHost;
+    var browseUrl = $"http://{browseHost}:{uiPort}";
+    Log.Information("ConfluenceSynkMD Web UI listening on http://{Host}:{Port} (open {Url})", uiHost, uiPort, browseUrl);
+
+    if (uiOpen)
+    {
+        WebUiServer.TryOpenBrowser(browseUrl);
+    }
+
+    await webApp.RunAsync(ct);
+    return 0;
+});
+
 rootCommand.Subcommands.Add(uploadCommand);
 rootCommand.Subcommands.Add(downloadCommand);
 rootCommand.Subcommands.Add(localCommand);
 rootCommand.Subcommands.Add(doctorCommand);
 rootCommand.Subcommands.Add(initCommand);
+rootCommand.Subcommands.Add(uiCommand);
 
 // -- Pipeline runner (shared by all three subcommands) -----------------------
 

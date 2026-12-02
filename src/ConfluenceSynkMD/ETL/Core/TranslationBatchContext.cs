@@ -82,6 +82,25 @@ public sealed class TranslationBatchContext
     public SyncPlan? Plan { get; set; }
 
     /// <summary>
+    /// Optional filter of relative/source paths selected for execution (used by Web UI
+    /// selective sync). When null, every document in the batch is processed.
+    /// </summary>
+    public IReadOnlySet<string>? SelectedSourcePaths { get; set; }
+
+    /// <summary>
+    /// Optional progress callback invoked by pipeline steps to stream real-time updates
+    /// (stepName, message, currentItem, totalItems) to Web UI SSE subscribers.
+    /// </summary>
+    public Action<string, string, int, int>? OnProgress { get; set; }
+
+    /// <summary>
+    /// Checks whether <paramref name="sourcePath"/> should be processed given
+    /// <see cref="SelectedSourcePaths"/>.
+    /// </summary>
+    public bool IsSelected(string sourcePath) =>
+        SelectedSourcePaths is null || SelectedSourcePaths.Contains(sourcePath);
+
+    /// <summary>
     /// Temporary files created during transform/optimization steps (e.g. resized images,
     /// rendered diagram PNG/SVGs) that should be deleted after the pipeline finishes.
     /// </summary>

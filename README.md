@@ -50,9 +50,9 @@ Full documentation is available at **[opendocsync.github.io/ConfluenceSynkMD](ht
 
 ## Prerequisites
 
-- **.NET 11 SDK** (to build and run locally)
-- **Node.js 22+** and **@mermaid-js/mermaid-cli** (for Mermaid rendering)
-- **Docker** (recommended for a consistent environment with all dependencies)
+- **.NET 11 SDK** (to build and run locally — Mermaid and LaTeX render natively in pure C#!)
+- **Node.js 22+** (only needed to rebuild the embedded Web UI frontend bundle)
+- **Docker** (optional; includes pre-built Web UI + optional PlantUML/Draw.io in `:full`)
 
 ---
 
@@ -78,14 +78,15 @@ docker run --rm \
 
 That's it. The default `:0.1` image ships every renderer, so a Markdown file with `mermaid`, `drawio`, `plantuml`, and `latex` code blocks just works.
 
-### What ships in the default image
+### What ships in the Docker images
 
-| Renderer | Engine | Preinstalled |
-|---|---|---|
-| Mermaid | mermaid-cli + Chromium (Puppeteer) | ✅ |
-| Draw.io | drawio-desktop (Electron, headless via Xvfb) | ✅ |
-| PlantUML | plantuml + JRE | ✅ |
-| LaTeX | TeX Live + Ghostscript (no ImageMagick) | ✅ |
+| Renderer / Feature | Engine | `:slim` / `:standard` | `:full` |
+|---|---|---|---|
+| **Embedded Web UI (`ui`)** | ASP.NET Core 11 + React/Tailwind SPA (`wwwroot`) | ✅ | ✅ |
+| **Mermaid** | Native C# `Mermaider` + `Svg.Skia` (zero Node.js/Chromium) | ✅ | ✅ |
+| **LaTeX** | Native C# `CSharpMath.SkiaSharp` (zero TeX Live/Ghostscript) | ✅ | ✅ |
+| **Draw.io** | `drawio-desktop` (Electron + Xvfb) or Kroki sidecar | Kroki | ✅ |
+| **PlantUML** | `plantuml` + JRE or Kroki sidecar | Kroki | ✅ |
 
 ### Other ways to run
 
@@ -94,6 +95,12 @@ That's it. The default `:0.1` image ships every renderer, so a Markdown file wit
 git clone https://github.com/OpenDocSync/ConfluenceSynkMD.git
 cd ConfluenceSynkMD
 dotnet build
+
+# Launch the interactive Web UI (Sync Planner, Side-by-Side Diffs, Live SSE Logs)
+dotnet run --project src/ConfluenceSynkMD -- ui --path ./docs --port 5080 --open
+
+# Or via Docker Compose (Web UI on http://localhost:5080 + optional Kroki sidecar)
+docker compose up ui
 
 # Local sync subcommands (no Docker)
 dotnet run --project src/ConfluenceSynkMD -- upload   --path ./docs --conf-space SPACE --conf-parent-id 12345

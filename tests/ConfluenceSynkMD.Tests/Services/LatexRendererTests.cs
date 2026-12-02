@@ -2,6 +2,7 @@ using ConfluenceSynkMD.Services;
 using FluentAssertions;
 using NSubstitute;
 using Serilog;
+using SkiaSharp;
 
 namespace ConfluenceSynkMD.Tests.Services;
 
@@ -14,6 +15,33 @@ public class LatexRendererTests
         var act = () => new LatexRenderer(logger);
 
         act.Should().NotThrow();
+    }
+
+    [Fact]
+    public async Task RenderAsync_Should_RenderMathFormulaNativelyToValidPng()
+    {
+        var logger = Substitute.For<ILogger>();
+        logger.ForContext<LatexRenderer>().Returns(logger);
+        var sut = new LatexRenderer(logger);
+
+        var (bytes, format) = await sut.RenderAsync(@"\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}");
+
+        format.Should().Be("png");
+        bytes.Length.Should().BeGreaterThan(100);
+        bytes[..4].Should().Equal([0x89, 0x50, 0x4E, 0x47]);
+
+        using var bitmap = SKBitmap.Decode(bytes);
+        bitmap.Should().NotBeNull();
+        bitmap!.Width.Should().BeGreaterThan(20);
+        bitmap.Height.Should().BeGreaterThan(20);
+    }
+
+    [Fact]
+    public void NormalizeLatexFormula_Should_StripSurroundingDollarDelimiters()
+    {
+        LatexRenderer.NormalizeLatexFormula(@"$$E = mc^2$$").Should().Be("E = mc^2");
+        LatexRenderer.NormalizeLatexFormula(@"$x + y$").Should().Be("x + y");
+        LatexRenderer.NormalizeLatexFormula(@"  \alpha + \beta  ").Should().Be(@"\alpha + \beta");
     }
 
     [Fact]
