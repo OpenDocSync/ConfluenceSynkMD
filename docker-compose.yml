@@ -1,0 +1,37 @@
+# Reference Docker Compose stack pairing the ultra-slim ConfluenceSynkMD image
+# (~250 MB) with a local Kroki sidecar for offline Mermaid, PlantUML, and
+# Draw.io diagram rendering without bundling Chromium/Java/Electron in the app.
+#
+# Usage:
+#   docker compose run --rm synk doctor --renderers-only
+#   docker compose run --rm synk upload --path /docs --conf-space DOCS --dry-run
+
+services:
+  kroki:
+    image: yuzutech/kroki:0.27.0
+    environment:
+      - KROKI_MERMAID_HOST=kroki-mermaid
+      - KROKI_DIAGRAMSNET_HOST=kroki-diagramsnet
+    depends_on:
+      - kroki-mermaid
+      - kroki-diagramsnet
+
+  kroki-mermaid:
+    image: yuzutech/kroki-mermaid:0.27.0
+
+  kroki-diagramsnet:
+    image: yuzutech/kroki-diagramsnet:0.27.0
+
+  synk:
+    build:
+      context: .
+      target: slim
+    depends_on:
+      - kroki
+    environment:
+      - CONFLUENCE__KROKIURL=http://kroki:8000
+      - CONFLUENCE__BASEURL=${CONFLUENCE__BASEURL:-}
+      - CONFLUENCE__USEREMAIL=${CONFLUENCE__USEREMAIL:-}
+      - CONFLUENCE__APITOKEN=${CONFLUENCE__APITOKEN:-}
+    volumes:
+      - ./docs:/docs

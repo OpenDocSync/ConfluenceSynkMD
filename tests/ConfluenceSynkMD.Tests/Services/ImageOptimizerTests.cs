@@ -4,8 +4,7 @@ using FluentAssertions;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 using Serilog;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using SkiaSharp;
 
 namespace ConfluenceSynkMD.Tests.Services;
 
@@ -36,6 +35,17 @@ public sealed class ImageOptimizerTests : IDisposable
     }
 
     [Fact]
+    public async Task OptimizeImageAsync_Should_ReturnInputPath_When_SvgFile()
+    {
+        var svgPath = CreateFile(".svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>");
+        var sut = CreateSut(optimizeImages: true, maxWidth: 1200);
+
+        var result = await sut.OptimizeImageAsync(svgPath);
+
+        result.Should().Be(svgPath);
+    }
+
+    [Fact]
     public async Task OptimizeImageAsync_Should_ReturnInputPath_When_ImageWidthWithinLimit()
     {
         var inputPath = CreatePng(800, 400);
@@ -58,15 +68,51 @@ public sealed class ImageOptimizerTests : IDisposable
         File.Exists(result).Should().BeTrue();
         TrackForCleanup(result);
 
-        using var optimized = await Image.LoadAsync(result);
-        optimized.Width.Should().Be(1000);
+        using var optimized = SKBitmap.Decode(result);
+        optimized.Should().NotBeNull();
+        optimized!.Width.Should().Be(1000);
         optimized.Height.Should().Be(500);
+    }
+
+    [Fact]
+    public async Task OptimizeImageAsync_Should_ResizeJpeg_When_ExceedsMaxWidth()
+    {
+        var inputPath = CreateJpeg(1600, 800);
+        var sut = CreateSut(optimizeImages: true, maxWidth: 800);
+
+        var result = await sut.OptimizeImageAsync(inputPath);
+
+        result.Should().NotBe(inputPath);
+        Path.GetExtension(result).Should().Be(".jpg");
+        TrackForCleanup(result);
+
+        using var optimized = SKBitmap.Decode(result);
+        optimized.Should().NotBeNull();
+        optimized!.Width.Should().Be(800);
+        optimized.Height.Should().Be(400);
+    }
+
+    [Fact]
+    public async Task OptimizeImageAsync_Should_ResizeWebp_When_ExceedsMaxWidth()
+    {
+        var inputPath = CreateWebp(1600, 800);
+        var sut = CreateSut(optimizeImages: true, maxWidth: 800);
+
+        var result = await sut.OptimizeImageAsync(inputPath);
+
+        result.Should().NotBe(inputPath);
+        Path.GetExtension(result).Should().Be(".webp");
+        TrackForCleanup(result);
+
+        using var optimized = SKBitmap.Decode(result);
+        optimized.Should().NotBeNull();
+        optimized!.Width.Should().Be(800);
     }
 
     [Fact]
     public async Task OptimizeImageAsync_Should_ReturnInputPath_When_ImageLoadFails()
     {
-        var invalidPath = CreateTextFile("not-an-image");
+        var invalidPath = CreateFile(".txt", "not-an-image");
         var sut = CreateSut(optimizeImages: true, maxWidth: 1000);
 
         var result = await sut.OptimizeImageAsync(invalidPath);
@@ -102,15 +148,39 @@ public sealed class ImageOptimizerTests : IDisposable
     private string CreatePng(int width, int height)
     {
         var path = Path.Combine(Path.GetTempPath(), $"img-{Guid.NewGuid():N}.png");
-        using var image = new Image<Rgba32>(width, height);
-        image.Save(path);
+        using var bitmap = new SKBitmap(width, height);
+        using var image = SKImage.FromBitmap(bitmap);
+        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+        File.WriteAllBytes(path, data.ToArray());
         TrackForCleanup(path);
         return path;
     }
 
-    private string CreateTextFile(string content)
+    private string CreateJpeg(int width, int height)
     {
-        var path = Path.Combine(Path.GetTempPath(), $"invalid-{Guid.NewGuid():N}.txt");
+        var path = Path.Combine(Path.GetTempPath(), $"img-{Guid.NewGuid():N}.jpg");
+        using var bitmap = new SKBitmap(width, height);
+        using var image = SKImage.FromBitmap(bitmap);
+        using var data = image.Encode(SKEncodedImageFormat.Jpeg, 90);
+        File.WriteAllBytes(path, data.ToArray());
+        TrackForCleanup(path);
+        return path;
+    }
+
+    private string CreateWebp(int width, int height)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"img-{Guid.NewGuid():N}.webp");
+        using var bitmap = new SKBitmap(width, height);
+        using var image = SKImage.FromBitmap(bitmap);
+        using var data = image.Encode(SKEncodedImageFormat.Webp, 90);
+        File.WriteAllBytes(path, data.ToArray());
+        TrackForCleanup(path);
+        return path;
+    }
+
+    private string CreateFile(string ext, string content)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"file-{Guid.NewGuid():N}{ext}");
         File.WriteAllText(path, content);
         TrackForCleanup(path);
         return path;

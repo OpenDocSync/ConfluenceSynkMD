@@ -33,90 +33,46 @@ if (migrationHint is not null)
 
 var builder = Host.CreateApplicationBuilder(args);
 
-// Configuration: bind Confluence settings from env vars (CONFLUENCE__*)
-builder.Services.Configure<ConfluenceSettings>(
-    builder.Configuration.GetSection(ConfluenceSettings.SectionName));
+// Load optional .confluencesynkmd.json (or explicit --config <path>) below env vars
+// so precedence stays: CLI > CONFLUENCE__* env vars > JSON config > defaults.
+var (configPath, isExplicitConfig) = ConfigurationLoader.ResolveConfigFile(args);
+try
+{
+    ConfigurationLoader.InsertConfigFileBeforeEnvironment(builder.Configuration, configPath, isExplicitConfig);
+}
+catch (FileNotFoundException ex)
+{
+    Console.Error.WriteLine(ex.Message);
+    return 2;
+}
 
-// Serilog (default level, overridden by CLI --loglevel at runtime via switch)
+// Serilog (default level, overridden by CLI --loglevel at runtime via switch).
+// File logging is opt-in via CONFLUENCE__LOGFILE or --log-file so read-only containers
+// never fail trying to create a local logs/ directory.
 var logLevelSwitch = new LoggingLevelSwitch(LogEventLevel.Information);
-builder.Services.AddSerilog(config => config
-    .MinimumLevel.ControlledBy(logLevelSwitch)
-    .Enrich.FromLogContext()
-    .WriteTo.Console(
-        outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] [{SourceContext}] [run:{RunId}] {Message:lj}{NewLine}{Exception}",
-        formatProvider: System.Globalization.CultureInfo.InvariantCulture)
-    .WriteTo.File(
-        formatter: new JsonFormatter(renderMessage: true),
-        path: "logs/md2conf-.json",
-        rollingInterval: RollingInterval.Day));
+var configuredLogFile = builder.Configuration["Confluence:LogFile"];
+builder.Services.AddSerilog(config =>
+{
+    config
+        .MinimumLevel.ControlledBy(logLevelSwitch)
+        .Enrich.FromLogContext()
+        .WriteTo.Console(
+            outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] [{SourceContext}] [run:{RunId}] {Message:lj}{NewLine}{Exception}",
+            formatProvider: System.Globalization.CultureInfo.InvariantCulture);
+
+    if (!string.IsNullOrWhiteSpace(configuredLogFile))
+    {
+        config.WriteTo.File(
+            formatter: new JsonFormatter(renderMessage: true),
+            path: configuredLogFile,
+            rollingInterval: RollingInterval.Day);
+    }
+});
 builder.Services.AddSingleton<Serilog.ILogger>(_ => Log.Logger);
 
-// --- Register Services ------------------------------------------------------
+// --- Register Core Services -------------------------------------------------
 
-// Confluence API client (typed HttpClient)
-builder.Services.AddHttpClient<IConfluenceApiClient, ConfluenceApiClient>();
-
-// Confluence health check (separate typed HttpClient — independent connection
-// pool and request headers from the main API client; consumed by `doctor`).
-builder.Services.AddHttpClient<IConfluenceHealthCheck, ConfluenceHealthCheck>();
-
-// Doctor command (resolves all four renderers + the health check).
-builder.Services.AddTransient<DoctorCommand>(sp => new DoctorCommand(
-    sp.GetRequiredService<IMermaidRenderer>(),
-    sp.GetRequiredService<DrawioRenderer>(),
-    sp.GetRequiredService<PlantUmlRenderer>(),
-    sp.GetRequiredService<ILatexRenderer>(),
-    sp.GetRequiredService<IConfluenceHealthCheck>(),
-    Console.Out,
-    sp.GetRequiredService<Serilog.ILogger>()));
-
-// Init command (interactive wizard: prompts for Confluence creds, validates,
-// writes a config file). Reuses IConfluenceHealthCheck for validation.
-builder.Services.AddTransient<InitCommand>(sp => new InitCommand(
-    sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<ConfluenceSettings>>(),
-    sp.GetRequiredService<IConfluenceHealthCheck>(),
-    Console.In,
-    Console.Out,
-    Console.Error,
-    Console.IsInputRedirected,
-    (path, contents) => File.WriteAllTextAsync(path, contents),
-    sp.GetRequiredService<Serilog.ILogger>()));
-
-// Shared services
-builder.Services.AddSingleton<FrontmatterParser>();
-builder.Services.AddSingleton<HierarchyResolver>();
-builder.Services.AddSingleton<MermaidRenderer>();
-builder.Services.AddSingleton<IMermaidRenderer>(sp => sp.GetRequiredService<MermaidRenderer>());
-builder.Services.AddSingleton<ImageOptimizer>();
-builder.Services.AddSingleton<IImageOptimizer>(sp => sp.GetRequiredService<ImageOptimizer>());
-
-// Diagram renderers (optional, used when respective --render-* flags are enabled)
-builder.Services.AddSingleton<DrawioRenderer>();
-builder.Services.AddSingleton<PlantUmlRenderer>();
-builder.Services.AddSingleton<ILatexRenderer, LatexRenderer>();
-
-// ETL Core
-builder.Services.AddSingleton<PipelineRunner>();
-
-// ETL Extract steps
-builder.Services.AddTransient<MarkdownIngestionStep>();
-builder.Services.AddTransient<ConfluenceIngestionStep>();
-
-// ETL Transform steps (factory needed: two IDiagramRenderer params resolved by concrete type)
-builder.Services.AddTransient<ConfluenceXhtmlTransformStep>(sp => new ConfluenceXhtmlTransformStep(
-    sp.GetRequiredService<IMermaidRenderer>(),
-    sp.GetRequiredService<DrawioRenderer>(),
-    sp.GetRequiredService<PlantUmlRenderer>(),
-    sp.GetRequiredService<ILatexRenderer>(),
-    sp.GetRequiredService<IImageOptimizer>(),
-    sp.GetRequiredService<Serilog.ILogger>()));
-builder.Services.AddTransient<MarkdownTransformStep>();
-
-// ETL Load steps
-builder.Services.AddTransient<ConfluenceLoadStep>();
-builder.Services.AddTransient<WriteBackStep>();
-builder.Services.AddTransient<FileSystemLoadStep>();
-builder.Services.AddTransient<LocalOnlyLoadStep>();
+builder.Services.AddConfluenceSynkMdCore(builder.Configuration);
 
 var host = builder.Build();
 
@@ -158,6 +114,15 @@ skipUpdateOption.Description = "Skip uploading pages whose content has not chang
 
 var noWriteBackOption = new Option<bool>("--no-write-back");
 noWriteBackOption.Description = "Do not write Confluence Page-ID back into Markdown frontmatter after upload.";
+
+var dryRunOption = new Option<bool>("--dry-run");
+dryRunOption.Description = "Compute and log the sync plan/diffs without mutating Confluence or local files.";
+
+var configOption = new Option<string?>("--config");
+configOption.Description = "Path to a JSON configuration file (default: ./.confluencesynkmd.json if present).";
+
+var krokiUrlOption = new Option<string?>("--kroki-url");
+krokiUrlOption.Description = "Optional Kroki server URL for remote diagram rendering (overrides CONFLUENCE__KROKIURL).";
 
 var logLevelOption = new Option<string>("--loglevel");
 logLevelOption.Description = "Logging verbosity: debug, info, warning, error, critical.";
@@ -281,6 +246,9 @@ void AddSharedOptions(Command cmd)
     cmd.Options.Add(skipHierarchyOption);
     cmd.Options.Add(skipUpdateOption);
     cmd.Options.Add(noWriteBackOption);
+    cmd.Options.Add(dryRunOption);
+    cmd.Options.Add(configOption);
+    cmd.Options.Add(krokiUrlOption);
     cmd.Options.Add(logLevelOption);
     cmd.Options.Add(apiVersionOption);
     cmd.Options.Add(headersOption);
@@ -335,13 +303,26 @@ localCommand.SetAction((parseResult, ct) => RunPipelineAsync(parseResult, ct, Sy
 var renderersOnlyOption = new Option<bool>("--renderers-only");
 renderersOnlyOption.Description = "Skip the Confluence auth probe; only validate renderer health.";
 
+var doctorProfileOption = new Option<string?>("--profile");
+doctorProfileOption.Description = "Container/renderer profile to validate: slim, standard, or full (default: CONFLUENCE_IMAGE_PROFILE or full).";
+
 var doctorCommand = new Command("doctor", "Runtime self-test: render canaries via every renderer and probe Confluence auth.");
 doctorCommand.Options.Add(renderersOnlyOption);
+doctorCommand.Options.Add(doctorProfileOption);
+doctorCommand.Options.Add(configOption);
+doctorCommand.Options.Add(krokiUrlOption);
 doctorCommand.SetAction(async (parseResult, ct) =>
 {
+    var cliKrokiUrl = parseResult.GetValue(krokiUrlOption);
+    if (cliKrokiUrl is not null)
+    {
+        host.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<ConfluenceSettings>>().Value.KrokiUrl = cliKrokiUrl;
+    }
+
     var renderersOnly = parseResult.GetValue(renderersOnlyOption);
+    var profile = parseResult.GetValue(doctorProfileOption);
     var doctor = host.Services.GetRequiredService<DoctorCommand>();
-    return await doctor.RunAsync(renderersOnly, ct);
+    return await doctor.RunAsync(renderersOnly, profile, ct);
 });
 
 // `init` is the first-run wizard. Same wiring shape as `doctor` — it
@@ -388,7 +369,8 @@ async Task<int> RunPipelineAsync(ParseResult parseResult, CancellationToken ct, 
         SkipUpdate: parseResult.GetValue(skipUpdateOption),
         LocalOnly: localOnly,
         NoWriteBack: parseResult.GetValue(noWriteBackOption),
-        LogLevel: parseResult.GetValue(logLevelOption)!);
+        LogLevel: parseResult.GetValue(logLevelOption)!,
+        DryRun: parseResult.GetValue(dryRunOption));
 
     // Apply CLI log level to Serilog
     logLevelSwitch.MinimumLevel = MapLogLevel(options.LogLevel);
@@ -431,6 +413,9 @@ async Task<int> RunPipelineAsync(ParseResult parseResult, CancellationToken ct, 
 
     var cliBearer = parseResult.GetValue(confBearerTokenOption);
     if (cliBearer is not null) confluenceSettings.BearerToken = cliBearer;
+
+    var cliKroki = parseResult.GetValue(krokiUrlOption);
+    if (cliKroki is not null) confluenceSettings.KrokiUrl = cliKroki;
 
     // Fail-fast validation (only for modes that perform Confluence API calls)
     if (ConfluenceCredentialPolicy.RequiresCredentials(mode))
