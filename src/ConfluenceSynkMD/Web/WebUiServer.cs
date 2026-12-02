@@ -28,7 +28,8 @@ public sealed record WebUiLaunchOptions(
     int Port = 5080,
     string WorkspacePath = ".",
     string ConfigPath = ".confluencesynkmd.json",
-    bool OpenBrowser = false);
+    bool OpenBrowser = false,
+    string? ImageProfile = null);
 
 /// <summary>
 /// Hosts the embedded ConfluenceSynkMD Web UI and Minimal API on ASP.NET Core 11.
@@ -147,7 +148,7 @@ public static class WebUiServer
             IKrokiDiagramRenderer kroki,
             CancellationToken ct) =>
         {
-            var report = await doctor.RunReportAsync(renderersOnly ?? false, profile: null, ct);
+            var report = await doctor.RunReportAsync(renderersOnly ?? false, profile: launchOptions.ImageProfile, ct);
             var version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.2.0";
             return Results.Ok(new UiStatusResponse(
                 Version: version,

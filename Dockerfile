@@ -71,11 +71,12 @@ RUN DRAWIO_ARCH=$([ "${TARGETARCH:-amd64}" = "arm64" ] && echo arm64 || echo amd
         # PlantUML (JRE + Graphviz/PlantUML)
         default-jre-headless \
         plantuml \
-        # Headless display + session bus for drawio-desktop (Electron)
+        # Headless display + audio stub + session bus for drawio-desktop (Electron)
         xvfb \
         x11-utils \
         dbus \
         dbus-x11 \
+        libasound2t64 \
     && curl -fsSL -o /tmp/drawio.deb \
         "https://github.com/jgraph/drawio-desktop/releases/download/v${DRAWIO_VERSION}/drawio-${DRAWIO_ARCH}-${DRAWIO_VERSION}.deb" \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends /tmp/drawio.deb \

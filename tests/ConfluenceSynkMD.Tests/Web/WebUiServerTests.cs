@@ -87,7 +87,8 @@ public sealed class WebUiServerTests : IAsyncLifetime, IDisposable
             Port: 0,
             WorkspacePath: _tempDir,
             ConfigPath: configPath,
-            OpenBrowser: false);
+            OpenBrowser: false,
+            ImageProfile: "standard");
 
         _app = WebUiServer.BuildApp(launch, configuration, logger, services =>
         {
@@ -123,24 +124,15 @@ public sealed class WebUiServerTests : IAsyncLifetime, IDisposable
     [Fact]
     public async Task StatusEndpoint_Should_ReturnRuntimeAndDoctorChecks()
     {
-        var previousProfile = Environment.GetEnvironmentVariable("CONFLUENCE_IMAGE_PROFILE");
-        try
-        {
-            Environment.SetEnvironmentVariable("CONFLUENCE_IMAGE_PROFILE", "standard");
-            var res = await _client!.GetFromJsonAsync<UiStatusResponse>("/api/status?renderersOnly=false", WebUiServer.JsonOptions);
+        var res = await _client.GetFromJsonAsync<UiStatusResponse>("/api/status?renderersOnly=false", WebUiServer.JsonOptions);
 
-            res.Should().NotBeNull();
-            res!.Profile.Should().Be("standard");
-            res.Runtime.Should().Contain(".NET");
-            res.Doctor.AllOk.Should().BeTrue();
-            res.Doctor.Checks.Should().Contain(c => c.Name == "Mermaid" && c.Ok);
-            res.Doctor.Checks.Should().Contain(c => c.Name == "LaTeX" && c.Ok);
-            res.Doctor.Checks.Should().Contain(c => c.Name == "Confluence auth" && c.Ok);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable("CONFLUENCE_IMAGE_PROFILE", previousProfile);
-        }
+        res.Should().NotBeNull();
+        res!.Profile.Should().Be("standard");
+        res.Runtime.Should().Contain(".NET");
+        res.Doctor.AllOk.Should().BeTrue();
+        res.Doctor.Checks.Should().Contain(c => c.Name == "Mermaid" && c.Ok);
+        res.Doctor.Checks.Should().Contain(c => c.Name == "LaTeX" && c.Ok);
+        res.Doctor.Checks.Should().Contain(c => c.Name == "Confluence auth" && c.Ok);
     }
 
     [Fact]
