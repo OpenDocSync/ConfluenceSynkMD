@@ -75,4 +75,57 @@ public sealed class LineDiffEngineTests
         removed.Should().Be(1);
         lines.Should().HaveCount(4);
     }
+
+    [Fact]
+    public void ComputeDiff_Should_HandleMiddleInsertionOnly_AndMiddleDeletionOnly()
+    {
+        var (insLines, insAdd, insRem) = LineDiffEngine.ComputeDiff("a\nz", "a\nb\nc\nz", contextLines: 1);
+        insAdd.Should().Be(2);
+        insRem.Should().Be(0);
+        insLines.Should().Contain(l => l.Kind == DiffLineKind.Added && l.Text == "b");
+
+        var (delLines, delAdd, delRem) = LineDiffEngine.ComputeDiff("a\nb\nc\nz", "a\nz", contextLines: 1);
+        delAdd.Should().Be(0);
+        delRem.Should().Be(2);
+        delLines.Should().Contain(l => l.Kind == DiffLineKind.Removed && l.Text == "c");
+    }
+
+    [Fact]
+    public void ComputeDiff_Should_HandleComplexMultiHunkLcsDiff()
+    {
+        var oldText = "h1\nkeep\noldA\noldB\nshared\noldTail1\noldTail2";
+        var newText = "h1\nnewHead\nkeep\nnewMid\nshared\nnewTail";
+
+        var (lines, added, removed) = LineDiffEngine.ComputeDiff(oldText, newText, contextLines: 1);
+
+        added.Should().Be(3);
+        removed.Should().Be(4);
+        lines.Should().Contain(l => l.Kind == DiffLineKind.Added && l.Text == "newHead");
+        lines.Should().Contain(l => l.Kind == DiffLineKind.Removed && l.Text == "oldTail2");
+        lines.Should().Contain(l => l.Kind == DiffLineKind.Added && l.Text == "newTail");
+    }
+
+    [Fact]
+    public void SyncPlan_Should_ExposeCountsAndItemProperties()
+    {
+        var items = new[]
+        {
+            new PagePlanItem("A", "/a.md", PageChangeKind.Create, null, null, 5, 0, 1, Array.Empty<DiffLine>()),
+            new PagePlanItem("B", "/b.md", PageChangeKind.Update, "2", 3, 2, 1, 0, Array.Empty<DiffLine>()),
+            new PagePlanItem("C", "/c.md", PageChangeKind.Unchanged, "3", 1, 0, 0, 0, Array.Empty<DiffLine>()),
+            new PagePlanItem("D", "/d.md", PageChangeKind.Skip, "4", 2, 0, 0, 0, Array.Empty<DiffLine>())
+        };
+        var plan = new SyncPlan(SyncMode.Upload, "DOCS", items);
+
+        plan.Mode.Should().Be(SyncMode.Upload);
+        plan.SpaceKey.Should().Be("DOCS");
+        plan.CreateCount.Should().Be(1);
+        plan.UpdateCount.Should().Be(1);
+        plan.UnchangedCount.Should().Be(1);
+        plan.SkipCount.Should().Be(1);
+        plan.Items[1].SourcePath.Should().Be("/b.md");
+        plan.Items[1].CurrentVersion.Should().Be(3);
+        plan.Items[0].AttachmentCount.Should().Be(1);
+        plan.Items[0].DiffLines.Should().BeEmpty();
+    }
 }

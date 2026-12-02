@@ -415,4 +415,57 @@ public sealed class ConfluenceXhtmlTransformStepTests
         doc.Content.Should().NotContain("<h1>");
         doc.Content.Should().Contain("Body paragraph");
     }
+
+    [Fact]
+    public async Task ExecuteAsync_WithKrokiConfigured_RoutesMermaidDrawioPlantUmlToKroki_AndTracksTempFiles()
+    {
+        var kroki = Substitute.For<IKrokiDiagramRenderer>();
+        kroki.IsConfigured.Returns(true);
+        kroki.RenderAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns((new byte[] { 0x89, 0x50, 0x4E, 0x47 }, "png"));
+
+        _logger.ForContext<ConfluenceXhtmlTransformStep>().Returns(_logger);
+        _imageOptimizer.OptimizeImageAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo => callInfo.Arg<string>());
+
+        var step = new ConfluenceXhtmlTransformStep(
+            _mermaid, _drawio, _plantuml, _latex, _imageOptimizer, _logger, kroki);
+
+        var ctx = CreateContext(new ConverterOptions
+        {
+            RenderMermaid = true,
+            RenderDrawio = true,
+            RenderPlantuml = true,
+            GeneratedBy = null,
+        });
+        ctx.ExtractedDocumentNodes.Add(MakeNode("""
+            # Diagrams
+
+            ```mermaid
+            graph TD
+              A-->B
+            ```
+
+            ```drawio
+            <mxfile/>
+            ```
+
+            ```plantuml
+            @startuml
+            A -> B
+            @enduml
+            ```
+            """));
+
+        var result = await step.ExecuteAsync(ctx);
+
+        result.Status.Should().Be(PipelineResultStatus.Success);
+        await kroki.Received(1).RenderAsync("mermaid", Arg.Any<string>(), "png", Arg.Any<CancellationToken>());
+        await kroki.Received(1).RenderAsync("diagramsnet", Arg.Any<string>(), "png", Arg.Any<CancellationToken>());
+        await kroki.Received(1).RenderAsync("plantuml", Arg.Any<string>(), "png", Arg.Any<CancellationToken>());
+        await _mermaid.DidNotReceive().RenderToPngAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+        ctx.TempFilesToCleanup.Should().HaveCount(3);
+        ctx.CleanupTempFiles();
+        ctx.TempFilesToCleanup.Should().BeEmpty();
+    }
 }

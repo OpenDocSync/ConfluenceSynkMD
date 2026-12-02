@@ -93,6 +93,23 @@ public sealed class ImageOptimizerTests : IDisposable
     }
 
     [Fact]
+    public async Task OptimizeImageAsync_Should_ResizeWebp_When_ExceedsMaxWidth()
+    {
+        var inputPath = CreateWebp(1600, 800);
+        var sut = CreateSut(optimizeImages: true, maxWidth: 800);
+
+        var result = await sut.OptimizeImageAsync(inputPath);
+
+        result.Should().NotBe(inputPath);
+        Path.GetExtension(result).Should().Be(".webp");
+        TrackForCleanup(result);
+
+        using var optimized = SKBitmap.Decode(result);
+        optimized.Should().NotBeNull();
+        optimized!.Width.Should().Be(800);
+    }
+
+    [Fact]
     public async Task OptimizeImageAsync_Should_ReturnInputPath_When_ImageLoadFails()
     {
         var invalidPath = CreateFile(".txt", "not-an-image");
@@ -145,6 +162,17 @@ public sealed class ImageOptimizerTests : IDisposable
         using var bitmap = new SKBitmap(width, height);
         using var image = SKImage.FromBitmap(bitmap);
         using var data = image.Encode(SKEncodedImageFormat.Jpeg, 90);
+        File.WriteAllBytes(path, data.ToArray());
+        TrackForCleanup(path);
+        return path;
+    }
+
+    private string CreateWebp(int width, int height)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"img-{Guid.NewGuid():N}.webp");
+        using var bitmap = new SKBitmap(width, height);
+        using var image = SKImage.FromBitmap(bitmap);
+        using var data = image.Encode(SKEncodedImageFormat.Webp, 90);
         File.WriteAllBytes(path, data.ToArray());
         TrackForCleanup(path);
         return path;
