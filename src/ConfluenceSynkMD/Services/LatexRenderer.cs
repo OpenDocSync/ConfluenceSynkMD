@@ -20,6 +20,8 @@ public sealed partial class LatexRenderer : ILatexRenderer
     private const int RasterDpi = 300;
     private const float NativeFontSize = 36f;
     private const int NativePaddingPx = 12;
+    // CSharpMath maintains internal non-thread-safe font/glyph dictionaries; serialize native renders.
+    private static readonly Lock NativeRenderLock = new();
     private readonly ILogger _logger;
 
     public LatexRenderer(ILogger logger)
@@ -70,46 +72,49 @@ public sealed partial class LatexRenderer : ILatexRenderer
     internal static byte[] RenderNativeToPng(string latexSource)
     {
         var normalized = NormalizeLatexFormula(latexSource);
-        var painter = new MathPainter
+        lock (NativeRenderLock)
         {
-            LaTeX = normalized,
-            FontSize = NativeFontSize,
-            TextColor = SKColors.Black,
-            AntiAlias = true
-        };
+            var painter = new MathPainter
+            {
+                LaTeX = normalized,
+                FontSize = NativeFontSize,
+                TextColor = SKColors.Black,
+                AntiAlias = true
+            };
 
-        if (!string.IsNullOrWhiteSpace(painter.ErrorMessage))
-        {
-            throw new InvalidOperationException($"CSharpMath parse error: {painter.ErrorMessage}");
+            if (!string.IsNullOrWhiteSpace(painter.ErrorMessage))
+            {
+                throw new InvalidOperationException($"CSharpMath parse error: {painter.ErrorMessage}");
+            }
+
+            var bounds = painter.Measure();
+            var width = Math.Max(1, (int)Math.Ceiling(bounds.Width) + (NativePaddingPx * 2));
+            var height = Math.Max(1, (int)Math.Ceiling(bounds.Height) + (NativePaddingPx * 2));
+
+            using var surface = SKSurface.Create(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Premul));
+            if (surface is null)
+            {
+                throw new InvalidOperationException("Failed to allocate SkiaSharp surface for LaTeX formula.");
+            }
+
+            var canvas = surface.Canvas;
+            canvas.Clear(SKColors.Transparent);
+
+            // Position formula tightly inside the padded surface using measured bounds offset
+            var x = NativePaddingPx - bounds.Left;
+            var y = NativePaddingPx - bounds.Top;
+            painter.Draw(canvas, new SKPoint(x, y));
+            canvas.Flush();
+
+            using var image = surface.Snapshot();
+            using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+            if (data is null || data.Size == 0)
+            {
+                throw new InvalidOperationException("Failed to encode LaTeX formula surface to PNG.");
+            }
+
+            return data.ToArray();
         }
-
-        var bounds = painter.Measure();
-        var width = Math.Max(1, (int)Math.Ceiling(bounds.Width) + (NativePaddingPx * 2));
-        var height = Math.Max(1, (int)Math.Ceiling(bounds.Height) + (NativePaddingPx * 2));
-
-        using var surface = SKSurface.Create(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Premul));
-        if (surface is null)
-        {
-            throw new InvalidOperationException("Failed to allocate SkiaSharp surface for LaTeX formula.");
-        }
-
-        var canvas = surface.Canvas;
-        canvas.Clear(SKColors.Transparent);
-
-        // Position formula tightly inside the padded surface using measured bounds offset
-        var x = NativePaddingPx - bounds.Left;
-        var y = NativePaddingPx - bounds.Top;
-        painter.Draw(canvas, new SKPoint(x, y));
-        canvas.Flush();
-
-        using var image = surface.Snapshot();
-        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
-        if (data is null || data.Size == 0)
-        {
-            throw new InvalidOperationException("Failed to encode LaTeX formula surface to PNG.");
-        }
-
-        return data.ToArray();
     }
 
     internal static string NormalizeLatexFormula(string formula)
