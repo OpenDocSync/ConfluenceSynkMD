@@ -8,7 +8,7 @@ ARG DRAWIO_VERSION=32.6.1
 # Stage 0: Build embedded Web UI (React + TypeScript + Tailwind -> wwwroot/)
 # Runs on BUILDPLATFORM — ZERO Node.js lands in any final runtime image.
 # ──────────────────────────────────────────────────────────────────────────────
-FROM --platform=$BUILDPLATFORM node:22-alpine AS ui-build
+FROM --platform=$BUILDPLATFORM node:25-alpine AS ui-build
 WORKDIR /src/ConfluenceSynkMD.Web.Client
 COPY src/ConfluenceSynkMD.Web.Client/package*.json ./
 RUN npm ci --no-audit --no-fund
