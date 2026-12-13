@@ -210,6 +210,9 @@ public static class LineDiffEngine
         if (string.IsNullOrEmpty(text))
             return Array.Empty<string>();
 
+        if (text.IndexOf('\r') < 0)
+            return text.Split('\n');
+
         return text.Replace("\r\n", "\n", StringComparison.Ordinal)
                    .Replace('\r', '\n')
                    .Split('\n');

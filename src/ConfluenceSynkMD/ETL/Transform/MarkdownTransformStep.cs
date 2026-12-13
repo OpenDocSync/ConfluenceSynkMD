@@ -2,8 +2,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
-using AngleSharp;
 using AngleSharp.Dom;
+using AngleSharp.Html.Parser;
 using ConfluenceSynkMD.ETL.Core;
 using ConfluenceSynkMD.Models;
 using Serilog;
@@ -19,6 +19,7 @@ namespace ConfluenceSynkMD.ETL.Transform;
 public sealed partial class MarkdownTransformStep : IPipelineStep
 {
     private readonly ILogger _logger;
+    private readonly HtmlParser _htmlParser = new();
 
     public string StepName => "MarkdownTransform";
 
@@ -30,24 +31,40 @@ public sealed partial class MarkdownTransformStep : IPipelineStep
     public async Task<PipelineResult> ExecuteAsync(TranslationBatchContext context, CancellationToken ct = default)
     {
         var sw = Stopwatch.StartNew();
+        var pages = context.ExtractedConfluencePages;
+        var results = new ConvertedDocument?[pages.Count];
         var successCount = 0;
         var failedCount = 0;
 
-        foreach (var pageWithAttachments in context.ExtractedConfluencePages)
+        var parallelOptions = new ParallelOptions
         {
-            ct.ThrowIfCancellationRequested();
+            MaxDegreeOfParallelism = pages.Count <= 1 ? 1 : Math.Clamp(Environment.ProcessorCount, 2, 8),
+            CancellationToken = ct
+        };
 
+        await Parallel.ForEachAsync(Enumerable.Range(0, pages.Count), parallelOptions, (i, token) =>
+        {
+            token.ThrowIfCancellationRequested();
+            var pageWithAttachments = pages[i];
             try
             {
-                var doc = await TransformSingleAsync(pageWithAttachments, ct);
-                context.TransformedDocuments.Add(doc);
-                successCount++;
+                results[i] = TransformSingle(pageWithAttachments);
+                Interlocked.Increment(ref successCount);
             }
             catch (Exception ex)
             {
-                failedCount++;
+                Interlocked.Increment(ref failedCount);
                 _logger.Error(ex, "Failed to transform page '{Title}' (ID: {Id}). Skipping.",
                     pageWithAttachments.Page.Title, pageWithAttachments.Page.Id);
+            }
+            return ValueTask.CompletedTask;
+        });
+
+        for (var i = 0; i < results.Length; i++)
+        {
+            if (results[i] is { } doc)
+            {
+                context.TransformedDocuments.Add(doc);
             }
         }
 
@@ -70,8 +87,8 @@ public sealed partial class MarkdownTransformStep : IPipelineStep
         return PipelineResult.Success(StepName, successCount, sw.Elapsed);
     }
 
-    private async Task<ConvertedDocument> TransformSingleAsync(
-        ConfluencePageWithAttachments pageWithAttachments, CancellationToken ct)
+    private ConvertedDocument TransformSingle(
+        ConfluencePageWithAttachments pageWithAttachments)
     {
         var page = pageWithAttachments.Page;
         var storageValue = page.Body?.Storage?.Value ?? string.Empty;
@@ -90,9 +107,8 @@ public sealed partial class MarkdownTransformStep : IPipelineStep
             return key;
         });
 
-        var config = AngleSharp.Configuration.Default;
-        var browsingContext = BrowsingContext.New(config);
-        var doc = await browsingContext.OpenAsync(req => req.Content(preprocessed), ct);
+        // Parse directly with HtmlParser (avoids spinning up & leaking a full BrowsingContext per page)
+        using var doc = _htmlParser.ParseDocument(preprocessed);
 
         var sb = new StringBuilder();
         var referencedImages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

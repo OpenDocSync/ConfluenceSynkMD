@@ -76,7 +76,8 @@ public sealed partial class WriteBackStep : IPipelineStep
     private async Task WritePageIdToMarkdownAsync(
         string filePath, string pageId, string spaceKey, CancellationToken ct)
     {
-        var content = await File.ReadAllTextAsync(filePath, ct);
+        var original = await File.ReadAllTextAsync(filePath, ct);
+        var content = original;
 
         // Check if comments already exist — update in place
         var pageIdComment = $"<!-- confluence-page-id: {pageId} -->";
@@ -109,6 +110,12 @@ public sealed partial class WriteBackStep : IPipelineStep
             var comments = pageIdComment + newLine + spaceKeyComment + newLine;
             content = content.Insert(insertIndex, comments);
             _logger.Debug("Inserted page-id/space-key into '{Path}'.", filePath);
+        }
+
+        if (string.Equals(content, original, StringComparison.Ordinal))
+        {
+            _logger.Debug("Page-id/space-key comments already up to date in '{Path}'; skipping disk write.", filePath);
+            return;
         }
 
         await File.WriteAllTextAsync(filePath, content, ct);

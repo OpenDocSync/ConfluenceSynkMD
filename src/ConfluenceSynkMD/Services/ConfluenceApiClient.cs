@@ -75,10 +75,10 @@ public sealed class ConfluenceApiClient : IConfluenceApiClient
     private static (string BaseUrl, string ApiPath) NormalizeEndpointSettings(ConfluenceSettings settings)
     {
         if (!Uri.TryCreate(settings.BaseUrl.Trim(), UriKind.Absolute, out var baseUri)
-            || !string.Equals(baseUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            || !ConfluenceSettingsValidator.IsAllowedEndpointScheme(baseUri))
         {
             throw new InvalidOperationException(
-                "BaseUrl must be a valid absolute HTTPS URL (e.g. https://yoursite.atlassian.net).");
+                "BaseUrl must be a valid absolute HTTPS URL (e.g. https://yoursite.atlassian.net). HTTP is only allowed for localhost/loopback test servers.");
         }
 
         var normalizedApiPath = NormalizeApiPath(settings.ApiPath);
@@ -295,43 +295,51 @@ public sealed class ConfluenceApiClient : IConfluenceApiClient
         CancellationToken ct = default)
     {
         // Check if attachment exists to determine update vs create
-        ConfluenceAttachment? existing = null;
+        string? existingId = null;
         await foreach (var att in GetAttachmentsAsync(pageId, ct))
         {
             if (att.Title == fileName)
             {
-                existing = att;
+                existingId = att.Id;
                 break;
             }
         }
 
+        await UploadAttachmentWithKnownIdAsync(pageId, fileName, content, mimeType, existingId, ct);
+    }
+
+    public async Task UploadAttachmentWithKnownIdAsync(
+        string pageId, string fileName, Stream content, string mimeType,
+        string? knownExistingAttachmentId,
+        CancellationToken ct = default)
+    {
         using var form = new MultipartFormDataContent();
         using var streamContent = new StreamContent(content);
         streamContent.Headers.ContentType = new MediaTypeHeaderValue(mimeType);
         form.Add(streamContent, "file", fileName);
         form.Add(new StringContent("true"), "minorEdit");
 
-        var url = existing is null
+        var url = knownExistingAttachmentId is null
             ? $"{_apiBase}/rest/api/content/{pageId}/child/attachment"
-            : $"{_apiBase}/rest/api/content/{pageId}/child/attachment/{existing.Id}/data";
+            : $"{_apiBase}/rest/api/content/{pageId}/child/attachment/{knownExistingAttachmentId}/data";
 
-        var request = new HttpRequestMessage(HttpMethod.Post, url)
+        using var request = new HttpRequestMessage(HttpMethod.Post, url)
         {
             Content = form
         };
         request.Headers.Add("X-Atlassian-Token", "nocheck");
 
-        var response = await _http.SendAsync(request, ct);
+        using var response = await _http.SendAsync(request, ct);
         if (!response.IsSuccessStatusCode)
         {
             var body = await response.Content.ReadAsStringAsync(ct);
             _logger.Error("Failed to upload attachment '{File}' (ID: {Id}) to page '{PageId}'. Status: {Status}, Body: {Body}",
-                fileName, existing?.Id ?? "New", pageId, response.StatusCode, body);
+                fileName, knownExistingAttachmentId ?? "New", pageId, response.StatusCode, body);
             response.EnsureSuccessStatusCode();
         }
 
         _logger.Information("{Action} attachment '{File}' (ID: {Id}) on page '{PageId}'.",
-            existing is null ? "Uploaded" : "Updated", fileName, existing?.Id ?? "New", pageId);
+            knownExistingAttachmentId is null ? "Uploaded" : "Updated", fileName, knownExistingAttachmentId ?? "New", pageId);
     }
 
     public async IAsyncEnumerable<ConfluenceAttachment> GetAttachmentsAsync(
@@ -350,9 +358,18 @@ public sealed class ConfluenceApiClient : IConfluenceApiClient
         var path = NormalizeDownloadPath(downloadPath);
 
         _logger.Debug("Downloading attachment from '{Path}'.", path);
-        var response = await _http.GetAsync(path, ct);
-        response.EnsureSuccessStatusCode();
-        return await response.Content.ReadAsStreamAsync(ct);
+        var response = await _http.GetAsync(path, HttpCompletionOption.ResponseHeadersRead, ct);
+        try
+        {
+            response.EnsureSuccessStatusCode();
+            var inner = await response.Content.ReadAsStreamAsync(ct);
+            return new ResponseDisposingStream(inner, response);
+        }
+        catch
+        {
+            response.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Normalizes attachment download paths: absolute URLs pass through,
@@ -380,7 +397,7 @@ public sealed class ConfluenceApiClient : IConfluenceApiClient
 
     private async Task<T> GetAsync<T>(string path, CancellationToken ct)
     {
-        var response = await _http.GetAsync(path, ct);
+        using var response = await _http.GetAsync(path, HttpCompletionOption.ResponseHeadersRead, ct);
         await EnsureSuccessStatusCodeWithDetailsAsync(response, path, ct);
         return await response.Content.ReadFromJsonAsync<T>(JsonOptions, ct)
                ?? throw new InvalidOperationException($"Failed to deserialize response from {path}.");
@@ -389,7 +406,7 @@ public sealed class ConfluenceApiClient : IConfluenceApiClient
     private async Task<TResponse> PostAsync<TRequest, TResponse>(
         string path, TRequest body, CancellationToken ct)
     {
-        var response = await _http.PostAsJsonAsync(path, body, JsonOptions, ct);
+        using var response = await _http.PostAsJsonAsync(path, body, JsonOptions, ct);
         await EnsureSuccessStatusCodeWithDetailsAsync(response, path, ct);
         return await response.Content.ReadFromJsonAsync<TResponse>(JsonOptions, ct)
                ?? throw new InvalidOperationException($"Failed to deserialize response from {path}.");
@@ -398,7 +415,7 @@ public sealed class ConfluenceApiClient : IConfluenceApiClient
     private async Task<TResponse> PutAsync<TRequest, TResponse>(
         string path, TRequest body, CancellationToken ct)
     {
-        var response = await _http.PutAsJsonAsync(path, body, JsonOptions, ct);
+        using var response = await _http.PutAsJsonAsync(path, body, JsonOptions, ct);
         await EnsureSuccessStatusCodeWithDetailsAsync(response, path, ct);
         return await response.Content.ReadFromJsonAsync<TResponse>(JsonOptions, ct)
                ?? throw new InvalidOperationException($"Failed to deserialize response from {path}.");
@@ -469,7 +486,7 @@ public sealed class ConfluenceApiClient : IConfluenceApiClient
         if (labelList.Length == 0) return;
 
         _logger.Information("Adding {Count} label(s) to page '{Id}'.", labelList.Length, pageId);
-        var response = await _http.PostAsJsonAsync(
+        using var response = await _http.PostAsJsonAsync(
             $"{_apiBase}/rest/api/content/{pageId}/label", labelList, JsonOptions, ct);
         response.EnsureSuccessStatusCode();
     }
@@ -483,7 +500,7 @@ public sealed class ConfluenceApiClient : IConfluenceApiClient
     {
         _logger.Debug("Setting property '{Key}' on page '{Id}'.", key, pageId);
         var body = new { key, value };
-        var response = await _http.PostAsJsonAsync(
+        using var response = await _http.PostAsJsonAsync(
             $"{_v2}/pages/{pageId}/properties", body, JsonOptions, ct);
 
         // If conflict (property exists), try to update it
@@ -497,7 +514,7 @@ public sealed class ConfluenceApiClient : IConfluenceApiClient
             {
                 var prop = existing.Results[0];
                 var updateBody = new { key, value, version = new { number = prop.Version.Number + 1 } };
-                var updateResponse = await _http.PutAsJsonAsync(
+                using var updateResponse = await _http.PutAsJsonAsync(
                     $"{_v2}/pages/{pageId}/properties/{prop.Id}", updateBody, JsonOptions, ct);
                 updateResponse.EnsureSuccessStatusCode();
             }
@@ -508,5 +525,43 @@ public sealed class ConfluenceApiClient : IConfluenceApiClient
         }
     }
 
+    /// <summary>
+    /// Wraps an HTTP response content stream so that disposing the stream also disposes
+    /// the underlying <see cref="HttpResponseMessage"/> (preventing socket/buffer leaks
+    /// while streaming attachments via <see cref="HttpCompletionOption.ResponseHeadersRead"/>).
+    /// </summary>
+    private sealed class ResponseDisposingStream(Stream inner, HttpResponseMessage response) : Stream
+    {
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => inner.CanSeek;
+        public override bool CanWrite => inner.CanWrite;
+        public override long Length => inner.Length;
+        public override long Position { get => inner.Position; set => inner.Position = value; }
+        public override void Flush() => inner.Flush();
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            inner.ReadAsync(buffer, cancellationToken);
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            inner.ReadAsync(buffer, offset, count, cancellationToken);
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+        public override void SetLength(long value) => inner.SetLength(value);
+        public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
 
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                inner.Dispose();
+                response.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        public override async ValueTask DisposeAsync()
+        {
+            await inner.DisposeAsync();
+            response.Dispose();
+            await base.DisposeAsync();
+        }
+    }
 }

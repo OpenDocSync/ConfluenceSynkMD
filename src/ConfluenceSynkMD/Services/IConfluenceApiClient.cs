@@ -52,6 +52,17 @@ public interface IConfluenceApiClient
         string pageId, string fileName, Stream content, string mimeType,
         CancellationToken ct = default);
 
+    /// <summary>
+    /// Uploads or updates an attachment when the caller already looked up existing attachment IDs
+    /// for <paramref name="pageId"/> (eliminates N+1 attachment listing calls on multi-attachment pages).
+    /// Pass <c>null</c> for <paramref name="knownExistingAttachmentId"/> when uploading a brand-new attachment.
+    /// </summary>
+    Task UploadAttachmentWithKnownIdAsync(
+        string pageId, string fileName, Stream content, string mimeType,
+        string? knownExistingAttachmentId,
+        CancellationToken ct = default) =>
+        UploadAttachmentAsync(pageId, fileName, content, mimeType, ct);
+
     /// <summary>Lists all attachments on a page.</summary>
     IAsyncEnumerable<ConfluenceAttachment> GetAttachmentsAsync(
         string pageId, CancellationToken ct = default);

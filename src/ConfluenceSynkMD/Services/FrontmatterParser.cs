@@ -47,7 +47,8 @@ public sealed partial class FrontmatterParser
             Tags: yamlMeta?.Tags,
             Synchronized: yamlMeta?.Synchronized ?? true,
             GeneratedBy: generatedBy ?? yamlMeta?.GeneratedBy,
-            Properties: yamlMeta?.Properties);
+            Properties: yamlMeta?.Properties,
+            LayoutOverride: yamlMeta?.LayoutOverride);
 
         return (metadata, remainingText);
     }
