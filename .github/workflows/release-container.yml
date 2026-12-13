@@ -36,7 +36,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       # OCI repository names must be lowercase. `github.repository_owner`
       # preserves case ("OpenDocSync"), which docker/build-push-action
