@@ -20,7 +20,7 @@ RUN npm run build
 # Also extracts DejaVuSans.ttf (~750 KB) so chiseled distroless runtime images
 # can render crisp Mermaid SVG text via Svg.Skia without installing fontconfig.
 # ──────────────────────────────────────────────────────────────────────────────
-FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:11.0@sha256:df45bb838cf806ad4436aac1bf2246187824dd6b87c7c6d08b35238a33a57112 AS build
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:11.0@sha256:6a14ece77c00a311b43289dd63ba7ae5aec70242374648fb9c32e629a1434f7d AS build
 ARG TARGETARCH
 WORKDIR /src
 
