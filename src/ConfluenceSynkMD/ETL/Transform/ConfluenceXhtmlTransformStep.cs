@@ -1,4 +1,7 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using Markdig;
 using ConfluenceSynkMD.ETL.Core;
 using ConfluenceSynkMD.Markdig;
@@ -58,6 +61,7 @@ public sealed class ConfluenceXhtmlTransformStep : IPipelineStep
     {
         var (pageTitleMapping, pageIdMapping) = BuildPageMappings(context);
         var urlBuilder = new Services.ConfluenceUrlBuilder(context.ConverterOptions.WebUiLinkStrategy);
+        var diagnosticsLock = new Lock();
         var linkResolver = new Services.LinkResolver(
             pageTitleMapping,
             context.Options.ConfluenceSpaceKey,
@@ -65,40 +69,67 @@ public sealed class ConfluenceXhtmlTransformStep : IPipelineStep
             urlBuilder,
             onUnresolvedLink: (linkPath, sourcePath, fallbackTitle) =>
             {
-                context.UnresolvedLinkFallbackCount++;
-                if (context.UnresolvedLinkSamples.Count < 10)
+                lock (diagnosticsLock)
                 {
-                    context.UnresolvedLinkSamples.Add(
-                        $"source='{sourcePath ?? "<unknown>"}', link='{linkPath}', fallback='{fallbackTitle}'");
+                    context.UnresolvedLinkFallbackCount++;
+                    if (context.UnresolvedLinkSamples.Count < 10)
+                    {
+                        context.UnresolvedLinkSamples.Add(
+                            $"source='{sourcePath ?? "<unknown>"}', link='{linkPath}', fallback='{fallbackTitle}'");
+                    }
                 }
             },
             onWebUiPageIdFallback: (linkPath, sourcePath) =>
             {
-                context.WebUiPageIdFallbackCount++;
-                if (context.WebUiPageIdFallbackSamples.Count < 10)
+                lock (diagnosticsLock)
                 {
-                    context.WebUiPageIdFallbackSamples.Add(
-                        $"source='{sourcePath ?? "<unknown>"}', link='{linkPath}'");
+                    context.WebUiPageIdFallbackCount++;
+                    if (context.WebUiPageIdFallbackSamples.Count < 10)
+                    {
+                        context.WebUiPageIdFallbackSamples.Add(
+                            $"source='{sourcePath ?? "<unknown>"}', link='{linkPath}'");
+                    }
                 }
             });
         var sw = Stopwatch.StartNew();
+        var nodes = context.ExtractedDocumentNodes;
+        var results = new ConvertedDocument?[nodes.Count];
+        var diagramCache = new ConcurrentDictionary<string, Lazy<Task<(string Path, string MimeType)>>>(StringComparer.Ordinal);
+        var imageOptCache = new ConcurrentDictionary<string, Lazy<Task<string>>>(StringComparer.OrdinalIgnoreCase);
         var successCount = 0;
         var failedCount = 0;
 
-        foreach (var node in context.ExtractedDocumentNodes)
+        var parallelOptions = new ParallelOptions
         {
-            ct.ThrowIfCancellationRequested();
+            MaxDegreeOfParallelism = nodes.Count <= 1 ? 1 : Math.Clamp(Environment.ProcessorCount, 2, 8),
+            CancellationToken = ct
+        };
 
+        await Parallel.ForEachAsync(Enumerable.Range(0, nodes.Count), parallelOptions, async (i, token) =>
+        {
+            var node = nodes[i];
             try
             {
-                var doc = await TransformSingleAsync(node, context, linkResolver, ct);
-                context.TransformedDocuments.Add(doc);
-                successCount++;
+                results[i] = await TransformSingleAsync(
+                    node, context, linkResolver, diagnosticsLock, diagramCache, imageOptCache, token);
+                Interlocked.Increment(ref successCount);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch (Exception ex)
             {
-                failedCount++;
+                Interlocked.Increment(ref failedCount);
                 _logger.Error(ex, "Failed to transform '{Path}'. Skipping.", node.RelativePath);
+            }
+        });
+
+        for (var i = 0; i < results.Length; i++)
+        {
+            if (results[i] is { } doc)
+            {
+                context.TransformedDocuments.Add(doc);
             }
         }
 
@@ -125,6 +156,9 @@ public sealed class ConfluenceXhtmlTransformStep : IPipelineStep
         DocumentNode node,
         TranslationBatchContext context,
         Services.ILinkResolver linkResolver,
+        Lock contextLock,
+        ConcurrentDictionary<string, Lazy<Task<(string Path, string MimeType)>>> diagramCache,
+        ConcurrentDictionary<string, Lazy<Task<string>>> imageOptCache,
         CancellationToken ct)
     {
         _logger.Debug("Transforming: {Path}", node.RelativePath);
@@ -212,21 +246,38 @@ public sealed class ConfluenceXhtmlTransformStep : IPipelineStep
             var absPath = Path.GetFullPath(Path.Combine(sourceDir, img.RelativePath));
             if (!File.Exists(absPath)) continue;
 
-            var optimizedPath = await _imageOptimizer.OptimizeImageAsync(absPath, ct);
-            if (!string.Equals(optimizedPath, absPath, StringComparison.OrdinalIgnoreCase))
+            string effectivePath;
+            if (context.Options.DryRun)
             {
-                context.TrackTempFile(optimizedPath);
+                effectivePath = absPath;
+            }
+            else
+            {
+                effectivePath = await imageOptCache.GetOrAdd(
+                    absPath,
+                    path => new Lazy<Task<string>>(async () =>
+                    {
+                        var opt = await _imageOptimizer.OptimizeImageAsync(path, ct);
+                        if (!string.Equals(opt, path, StringComparison.OrdinalIgnoreCase))
+                        {
+                            lock (contextLock)
+                            {
+                                context.TrackTempFile(opt);
+                            }
+                        }
+                        return opt;
+                    })).Value;
             }
 
             var mimeType = GetMimeType(img.FileName);
-            attachments.Add(new AttachmentInfo(img.FileName, optimizedPath, mimeType));
+            attachments.Add(new AttachmentInfo(img.FileName, effectivePath, mimeType));
         }
 
         var useKroki = _krokiRenderer?.IsConfigured == true;
         var diagramFormat = context.ConverterOptions.DiagramOutputFormat;
 
         // Render Mermaid diagrams to PNG and add as attachments
-        await RenderDiagramsAsync(renderer.MermaidDiagrams, "Mermaid", title, attachments, context,
+        await RenderDiagramsAsync(renderer.MermaidDiagrams, "Mermaid", title, attachments, context, contextLock, diagramCache,
             useKroki
                 ? (source, token) => _krokiRenderer!.RenderAsync("mermaid", source, "png", token)
                 : async (source, token) =>
@@ -236,19 +287,19 @@ public sealed class ConfluenceXhtmlTransformStep : IPipelineStep
                 }, ct);
 
         // Render Draw.io diagrams
-        await RenderDiagramsAsync(renderer.DrawioDiagrams, "Draw.io", title, attachments, context,
+        await RenderDiagramsAsync(renderer.DrawioDiagrams, "Draw.io", title, attachments, context, contextLock, diagramCache,
             useKroki
                 ? (source, token) => _krokiRenderer!.RenderAsync("diagramsnet", source, diagramFormat, token)
                 : (source, token) => _drawioRenderer.RenderAsync(source, diagramFormat, token), ct);
 
         // Render PlantUML diagrams
-        await RenderDiagramsAsync(renderer.PlantUmlDiagrams, "PlantUML", title, attachments, context,
+        await RenderDiagramsAsync(renderer.PlantUmlDiagrams, "PlantUML", title, attachments, context, contextLock, diagramCache,
             useKroki
                 ? (source, token) => _krokiRenderer!.RenderAsync("plantuml", source, diagramFormat, token)
                 : (source, token) => _plantUmlRenderer.RenderAsync(source, diagramFormat, token), ct);
 
         // Render LaTeX formulas
-        await RenderDiagramsAsync(renderer.LatexFormulas, "LaTeX", title, attachments, context,
+        await RenderDiagramsAsync(renderer.LatexFormulas, "LaTeX", title, attachments, context, contextLock, diagramCache,
             (source, token) => _latexRenderer.RenderAsync(source, token), ct);
 
         // --generated-by: per-doc override + template substitution → prepended info macro (Python parity)
@@ -278,17 +329,29 @@ public sealed class ConfluenceXhtmlTransformStep : IPipelineStep
 
     /// <summary>
     /// Generic helper to render a list of diagram entries (Mermaid/Draw.io/PlantUML/LaTeX)
-    /// to image attachments.
+    /// to image attachments with per-batch content-hash deduplication and DryRun fast-path.
     /// </summary>
     private async Task RenderDiagramsAsync(
         List<(string FileName, string Source)> diagrams,
         string diagramType, string pageTitle,
         List<AttachmentInfo> attachments,
         TranslationBatchContext context,
+        Lock contextLock,
+        ConcurrentDictionary<string, Lazy<Task<(string Path, string MimeType)>>> diagramCache,
         Func<string, CancellationToken, Task<(byte[] ImageBytes, string Format)>> renderFunc,
         CancellationToken ct)
     {
         if (diagrams.Count == 0) return;
+
+        // Dry-run fast-path: record planned attachment entries without writing temp PNGs to disk.
+        if (context.Options.DryRun)
+        {
+            foreach (var (fileName, _) in diagrams)
+            {
+                attachments.Add(new AttachmentInfo(fileName, string.Empty, GetMimeType(fileName)));
+            }
+            return;
+        }
 
         _logger.Information("Rendering {Count} {Type} diagram(s) for '{Title}'.",
             diagrams.Count, diagramType, pageTitle);
@@ -300,22 +363,35 @@ public sealed class ConfluenceXhtmlTransformStep : IPipelineStep
         {
             try
             {
-                var (imageBytes, format) = await renderFunc(source, ct);
-                var tempFile = Path.Combine(tempDir, $"{Guid.NewGuid():N}-{fileName}");
-                await File.WriteAllBytesAsync(tempFile, imageBytes, ct);
-                context.TrackTempFile(tempFile);
+                var cacheKey = $"{diagramType}:{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source)))}";
+                var (optimizedPath, mimeType) = await diagramCache.GetOrAdd(
+                    cacheKey,
+                    _ => new Lazy<Task<(string Path, string MimeType)>>(async () =>
+                    {
+                        var (imageBytes, format) = await renderFunc(source, ct);
+                        var tempFile = Path.Combine(tempDir, $"{Guid.NewGuid():N}-{fileName}");
+                        await File.WriteAllBytesAsync(tempFile, imageBytes, ct);
+                        lock (contextLock)
+                        {
+                            context.TrackTempFile(tempFile);
+                        }
 
-                var optimizedPath = await _imageOptimizer.OptimizeImageAsync(tempFile, ct);
-                if (!string.Equals(optimizedPath, tempFile, StringComparison.OrdinalIgnoreCase))
-                {
-                    context.TrackTempFile(optimizedPath);
-                }
+                        var optPath = await _imageOptimizer.OptimizeImageAsync(tempFile, ct);
+                        if (!string.Equals(optPath, tempFile, StringComparison.OrdinalIgnoreCase))
+                        {
+                            lock (contextLock)
+                            {
+                                context.TrackTempFile(optPath);
+                            }
+                        }
 
-                var mimeType = $"image/{format}";
+                        var resolvedMime = ResolveDiagramMimeType(format);
+                        _logger.Debug("{Type} diagram '{File}' rendered ({Size} bytes).",
+                            diagramType, fileName, imageBytes.Length);
+                        return (optPath, resolvedMime);
+                    })).Value;
+
                 attachments.Add(new AttachmentInfo(fileName, optimizedPath, mimeType));
-
-                _logger.Debug("{Type} diagram '{File}' rendered ({Size} bytes).",
-                    diagramType, fileName, imageBytes.Length);
             }
             catch (Exception ex)
             {
@@ -325,6 +401,16 @@ public sealed class ConfluenceXhtmlTransformStep : IPipelineStep
             }
         }
     }
+
+    internal static string ResolveDiagramMimeType(string format) =>
+        format.Trim().ToLowerInvariant() switch
+        {
+            "svg" => "image/svg+xml",
+            "jpg" or "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            "png" => "image/png",
+            var other => $"image/{other}"
+        };
 
     private static string? ExtractFirstHeading(string markdown)
     {

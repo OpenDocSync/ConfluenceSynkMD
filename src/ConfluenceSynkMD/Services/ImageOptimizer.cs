@@ -9,6 +9,8 @@ namespace ConfluenceSynkMD.Services;
 /// Optimizes raster images for web use by downscaling them when their width exceeds
 /// <see cref="ConfluenceSettings.MaxImageWidth"/>. Uses SkiaSharp (MIT-licensed,
 /// zero native Linux OS package dependencies via NativeAssets.Linux.NoDependencies).
+/// Inspects image dimensions via <see cref="SKCodec"/> headers first so already-sized
+/// images never allocate a full RGBA pixel buffer.
 /// </summary>
 public sealed class ImageOptimizer : IImageOptimizer
 {
@@ -50,18 +52,31 @@ public sealed class ImageOptimizer : IImageOptimizer
 
         try
         {
-            var inputBytes = await File.ReadAllBytesAsync(inputPath, ct);
-            using var original = SKBitmap.Decode(inputBytes);
-            if (original is null)
+            ct.ThrowIfCancellationRequested();
+
+            // Fast header-only inspection via SKCodec: avoids decoding millions of RGBA pixels
+            // when an image is already within MaxImageWidth.
+            await using var fileStream = new FileStream(
+                inputPath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 8192, useAsync: true);
+            using var codec = SKCodec.Create(fileStream);
+            if (codec is null)
             {
                 _logger.Warning("Failed to decode image for optimization: {Path}", inputPath);
                 return inputPath;
             }
 
-            if (original.Width <= _settings.MaxImageWidth)
+            var info = codec.Info;
+            if (info.Width <= _settings.MaxImageWidth)
             {
                 _logger.Debug("Image '{Path}' ({Width}px) is within limits. Skipping optimization.",
-                    Path.GetFileName(inputPath), original.Width);
+                    Path.GetFileName(inputPath), info.Width);
+                return inputPath;
+            }
+
+            using var original = SKBitmap.Decode(codec);
+            if (original is null)
+            {
+                _logger.Warning("Failed to decode image bitmap for optimization: {Path}", inputPath);
                 return inputPath;
             }
 
@@ -91,7 +106,10 @@ public sealed class ImageOptimizer : IImageOptimizer
 
             var fileName = $"{Guid.NewGuid():N}{ext}";
             var outputPath = Path.Combine(_tempDir, fileName);
-            await File.WriteAllBytesAsync(outputPath, encoded.ToArray(), ct);
+            await using var outStream = new FileStream(
+                outputPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 16384, useAsync: true);
+            encoded.SaveTo(outStream);
+            await outStream.FlushAsync(ct);
             return outputPath;
         }
         catch (Exception ex)

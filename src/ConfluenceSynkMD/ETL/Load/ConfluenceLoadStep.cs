@@ -327,23 +327,26 @@ public sealed class ConfluenceLoadStep : IPipelineStep
         }
 
         ConfluencePage page;
+        var isNewPage = existing is null;
         if (existing is not null)
         {
-            // --skip-update: applies to both explicit page_id and title-resolved pages
+            // --skip-update: applies to both explicit page_id and title-resolved pages.
+            // Also skip redundant attachment re-uploads, label queries, and property writes
+            // when the page content is unchanged.
             if (context.Options.SkipUpdate && isUnchanged)
             {
                 _logger.Information("Skipping unchanged page '{Title}' (ID: {Id}).",
                     doc.Title, existing.Id);
-                page = existing;
+                context.PageIdCache[doc.SourcePath] = existing.Id;
+                context.SpaceKeyCache[doc.SourcePath] = effectiveSpaceKey;
+                return planItem;
             }
-            else
-            {
-                var newVersion = (existing.Version?.Number ?? 0) + 1;
-                page = await _api.UpdatePageAsync(
-                    existing.Id, doc.Title, doc.Content, newVersion, ct);
-                _logger.Information("Updated page '{Title}' (ID: {Id}, v{Version}).",
-                    doc.Title, page.Id, newVersion);
-            }
+
+            var newVersion = (existing.Version?.Number ?? 0) + 1;
+            page = await _api.UpdatePageAsync(
+                existing.Id, doc.Title, doc.Content, newVersion, ct);
+            _logger.Information("Updated page '{Title}' (ID: {Id}, v{Version}).",
+                doc.Title, page.Id, newVersion);
         }
         else
         {
@@ -356,21 +359,56 @@ public sealed class ConfluenceLoadStep : IPipelineStep
         context.PageIdCache[doc.SourcePath] = page.Id;
         context.SpaceKeyCache[doc.SourcePath] = effectiveSpaceKey;
 
-        // Upload attachments
-        foreach (var attachment in doc.Attachments)
+        // Upload attachments: pre-fetch existing attachment IDs ONCE for updated pages (or empty
+        // for newly created pages) to avoid N+1 GET calls, then upload with bounded concurrency.
+        if (doc.Attachments.Count > 0)
         {
-            try
+            Dictionary<string, string>? existingAttachments = null;
+            if (!isNewPage && doc.Attachments.Count > 1)
             {
-                await using var stream = File.OpenRead(attachment.AbsolutePath);
-                await _api.UploadAttachmentAsync(page.Id, attachment.FileName, stream, attachment.MimeType, ct);
-                _logger.Debug("Uploaded attachment '{File}' to page '{Id}'.",
-                    attachment.FileName, page.Id);
+                existingAttachments = new Dictionary<string, string>(StringComparer.Ordinal);
+                await foreach (var att in _api.GetAttachmentsAsync(page.Id, ct))
+                {
+                    existingAttachments[att.Title] = att.Id;
+                }
             }
-            catch (Exception ex)
+
+            var uploadOptions = new ParallelOptions
             {
-                _logger.Warning(ex, "Failed to upload attachment '{File}' to page '{Title}'.",
-                    attachment.FileName, doc.Title);
-            }
+                MaxDegreeOfParallelism = Math.Min(4, doc.Attachments.Count),
+                CancellationToken = ct
+            };
+
+            await Parallel.ForEachAsync(doc.Attachments, uploadOptions, async (attachment, token) =>
+            {
+                try
+                {
+                    await using var stream = File.OpenRead(attachment.AbsolutePath);
+                    if (isNewPage)
+                    {
+                        await _api.UploadAttachmentWithKnownIdAsync(
+                            page.Id, attachment.FileName, stream, attachment.MimeType, knownExistingAttachmentId: null, token);
+                    }
+                    else if (existingAttachments is not null)
+                    {
+                        existingAttachments.TryGetValue(attachment.FileName, out var existingAttId);
+                        await _api.UploadAttachmentWithKnownIdAsync(
+                            page.Id, attachment.FileName, stream, attachment.MimeType, existingAttId, token);
+                    }
+                    else
+                    {
+                        await _api.UploadAttachmentAsync(page.Id, attachment.FileName, stream, attachment.MimeType, token);
+                    }
+
+                    _logger.Debug("Uploaded attachment '{File}' to page '{Id}'.",
+                        attachment.FileName, page.Id);
+                }
+                catch (Exception ex)
+                {
+                    _logger.Warning(ex, "Failed to upload attachment '{File}' to page '{Title}'.",
+                        attachment.FileName, doc.Title);
+                }
+            });
         }
 
         // Sync labels from frontmatter tags

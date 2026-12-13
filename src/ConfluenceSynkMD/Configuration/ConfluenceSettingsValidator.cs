@@ -52,9 +52,9 @@ public static class ConfluenceSettingsValidator
     private static void NormalizeBaseUrlAndApiPath(ConfluenceSettings settings, List<string> errors)
     {
         if (!Uri.TryCreate(settings.BaseUrl.Trim(), UriKind.Absolute, out var baseUri)
-            || !string.Equals(baseUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            || !IsAllowedEndpointScheme(baseUri))
         {
-            errors.Add("BaseUrl must be a valid absolute HTTPS URL (e.g. https://yoursite.atlassian.net).");
+            errors.Add("BaseUrl must be a valid absolute HTTPS URL (e.g. https://yoursite.atlassian.net). HTTP is only allowed for localhost/loopback test servers.");
             return;
         }
 
@@ -84,6 +84,10 @@ public static class ConfluenceSettingsValidator
         settings.BaseUrl = origin;
         settings.ApiPath = normalizedApiPath;
     }
+
+    internal static bool IsAllowedEndpointScheme(Uri uri) =>
+        string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+        || (string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && uri.IsLoopback);
 
     private static string NormalizeApiPath(string? apiPath)
     {

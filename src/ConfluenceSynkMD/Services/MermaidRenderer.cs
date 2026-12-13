@@ -4,6 +4,7 @@ using System.Text;
 using Serilog;
 using SkiaSharp;
 using Svg.Skia;
+using Svg.Skia.TypefaceProviders;
 using NativeMermaider = Mermaider.MermaidRenderer;
 
 namespace ConfluenceSynkMD.Services;
@@ -18,6 +19,8 @@ namespace ConfluenceSynkMD.Services;
 public sealed class MermaidRenderer : IMermaidRenderer
 {
     private const float RasterScale = 2f;
+    private static readonly Lazy<ITypefaceProvider[]> BundledTypefaceProviders =
+        new(LoadBundledTypefaceProviders);
     private readonly ILogger _logger;
 
     public MermaidRenderer(ILogger logger)
@@ -85,6 +88,15 @@ public sealed class MermaidRenderer : IMermaidRenderer
     internal static byte[] RasterizeSvgToPng(string svg)
     {
         using var skSvg = new SKSvg();
+        var providers = BundledTypefaceProviders.Value;
+        if (providers.Length > 0 && skSvg.Settings.TypefaceProviders is not null)
+        {
+            for (var i = providers.Length - 1; i >= 0; i--)
+            {
+                skSvg.Settings.TypefaceProviders.Insert(0, providers[i]);
+            }
+        }
+
         using var picture = skSvg.FromSvg(svg);
         if (picture is null)
         {
@@ -109,6 +121,33 @@ public sealed class MermaidRenderer : IMermaidRenderer
         }
 
         return ms.ToArray();
+    }
+
+    private static ITypefaceProvider[] LoadBundledTypefaceProviders()
+    {
+        var fontPath = Path.Combine(AppContext.BaseDirectory, "fonts", "DejaVuSans.ttf");
+        if (!File.Exists(fontPath))
+        {
+            return Array.Empty<ITypefaceProvider>();
+        }
+
+        try
+        {
+            var provider = new CustomTypefaceProvider(fontPath);
+            provider.FamilyAliases.Add("sans-serif");
+            provider.FamilyAliases.Add("Arial");
+            provider.FamilyAliases.Add("Helvetica");
+            provider.FamilyAliases.Add("Inter");
+            provider.FamilyAliases.Add("Segoe UI");
+            provider.FamilyAliases.Add("system-ui");
+            provider.FamilyAliases.Add("monospace");
+            provider.FamilyAliases.Add("DejaVu Sans");
+            return [provider];
+        }
+        catch
+        {
+            return Array.Empty<ITypefaceProvider>();
+        }
     }
 
     private async Task<(byte[] PngBytes, string FileName)> RenderWithMmdcAsync(

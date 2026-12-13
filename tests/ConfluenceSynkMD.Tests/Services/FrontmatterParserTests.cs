@@ -129,17 +129,12 @@ public class FrontmatterParserTests
     [Fact]
     public void Parse_Should_ExtractLayoutOverride_When_LayoutYamlPresent()
     {
-        // Use multi-line verbatim string to ensure proper YAML formatting
         var markdown = "---\nlayout:\n  image_alignment: center\n  image_max_width: 800\n---\n\n# Content";
         var (metadata, _) = _sut.Parse(markdown);
 
-        // YamlDotNet may or may not deserialize layout as Dictionary<object,object>
-        // depending on version. If it succeeds, verify the values.
-        if (metadata.LayoutOverride is not null)
-        {
-            metadata.LayoutOverride.ImageAlignment.Should().Be("center");
-            metadata.LayoutOverride.ImageMaxWidth.Should().Be(800);
-        }
+        metadata.LayoutOverride.Should().NotBeNull();
+        metadata.LayoutOverride!.ImageAlignment.Should().Be("center");
+        metadata.LayoutOverride.ImageMaxWidth.Should().Be(800);
     }
 
     [Fact]
@@ -148,11 +143,9 @@ public class FrontmatterParserTests
         var markdown = "---\nlayout:\n  table_display_mode: fixed\n  table_width: 960\n---\n\n# Content";
         var (metadata, _) = _sut.Parse(markdown);
 
-        if (metadata.LayoutOverride is not null)
-        {
-            metadata.LayoutOverride.TableDisplayMode.Should().Be("fixed");
-            metadata.LayoutOverride.TableWidth.Should().Be(960);
-        }
+        metadata.LayoutOverride.Should().NotBeNull();
+        metadata.LayoutOverride!.TableDisplayMode.Should().Be("fixed");
+        metadata.LayoutOverride.TableWidth.Should().Be(960);
     }
 
     [Fact]

@@ -10,10 +10,16 @@ namespace ConfluenceSynkMD.ETL.Extract;
 /// Extract step: reads pages from Confluence via REST API and populates
 /// <see cref="TranslationBatchContext.ExtractedConfluencePages"/>.
 /// Also resolves and caches the Confluence space in <see cref="TranslationBatchContext.ResolvedSpace"/>.
-/// Replaces the former <c>ConfluenceExtractor</c> streaming implementation.
+/// Optimizes API throughput by:
+///   - Passing pre-fetched child lists into recursive subtree traversal (eliminating 2x duplicate
+///     <see cref="IConfluenceApiClient.GetChildPagesAsync"/> calls per node),
+///   - Reusing storage bodies already returned by list endpoints (avoiding redundant
+///     <see cref="IConfluenceApiClient.GetPageByIdAsync"/> round-trips), and
+///   - Enriching pages with attachments using bounded concurrency while preserving tree order.
 /// </summary>
 public sealed class ConfluenceIngestionStep : IPipelineStep
 {
+    private const int MaxEnrichConcurrency = 4;
     private readonly IConfluenceApiClient _api;
     private readonly ILogger _logger;
 
@@ -36,8 +42,6 @@ public sealed class ConfluenceIngestionStep : IPipelineStep
             _logger.Information("Extracting pages from space '{Key}' (ID: {Id}).",
                 space.Key, space.Id);
 
-            var count = 0;
-
             // Resolve effective parent ID: --conf-parent-id > --root-page > (space-wide)
             var parentId = context.Options.ConfluenceParentId;
             if (parentId is null && context.Options.RootPage is not null)
@@ -54,38 +58,56 @@ public sealed class ConfluenceIngestionStep : IPipelineStep
                     context.Options.RootPage, parentId);
             }
 
+            var plannedPages = new List<(ConfluencePage? Summary, string PageId, string? ParentPageId, int Depth, bool HasChildren)>();
+
             if (parentId is not null)
             {
                 _logger.Information("Fetching subtree under parent '{Id}'.", parentId);
 
                 // Include the root page itself as a document (round-trip parity)
-                var rootEnriched = await EnrichWithAttachmentsAsync(parentId, ct);
-                if (rootEnriched is not null)
-                {
-                    context.ExtractedConfluencePages.Add(rootEnriched with
-                    {
-                        Depth = 0,
-                        HasChildren = true  // root is always treated as having children
-                    });
-                    count++;
-                }
+                plannedPages.Add((null, parentId, null, 0, true));
 
-                await foreach (var page in FetchSubtreeAsync(parentId, parentId, 1, ct))
-                {
-                    context.ExtractedConfluencePages.Add(page);
-                    count++;
-                }
+                var topChildren = await CollectChildrenAsync(parentId, ct);
+                await CollectSubtreeAsync(topChildren, parentId, depth: 1, plannedPages, ct);
             }
             else
             {
                 await foreach (var pageSummary in _api.GetPagesInSpaceAsync(space.Id, ct))
                 {
-                    var enriched = await EnrichWithAttachmentsAsync(pageSummary.Id, ct);
-                    if (enriched is not null)
+                    plannedPages.Add((pageSummary, pageSummary.Id, pageSummary.ParentId, 0, false));
+                }
+            }
+
+            // Enrich pages (body if missing + attachments) with bounded concurrency, preserving traversal order.
+            var enrichedResults = new ConfluencePageWithAttachments?[plannedPages.Count];
+            var parallelOptions = new ParallelOptions
+            {
+                MaxDegreeOfParallelism = plannedPages.Count <= 1 ? 1 : MaxEnrichConcurrency,
+                CancellationToken = ct
+            };
+
+            await Parallel.ForEachAsync(Enumerable.Range(0, plannedPages.Count), parallelOptions, async (i, token) =>
+            {
+                var (summary, pageId, resolvedParentId, depth, hasChildren) = plannedPages[i];
+                var enriched = await EnrichWithAttachmentsAsync(pageId, summary, token);
+                if (enriched is not null)
+                {
+                    enrichedResults[i] = enriched with
                     {
-                        context.ExtractedConfluencePages.Add(enriched);
-                        count++;
-                    }
+                        ParentPageId = resolvedParentId,
+                        Depth = depth,
+                        HasChildren = hasChildren
+                    };
+                }
+            });
+
+            var count = 0;
+            for (var i = 0; i < enrichedResults.Length; i++)
+            {
+                if (enrichedResults[i] is { } page)
+                {
+                    context.ExtractedConfluencePages.Add(page);
+                    count++;
                 }
             }
 
@@ -115,55 +137,53 @@ public sealed class ConfluenceIngestionStep : IPipelineStep
         }
     }
 
-    /// <summary>Recursively fetches all child pages under a parent, with full body + attachments + hierarchy info.</summary>
-    private async IAsyncEnumerable<ConfluencePageWithAttachments> FetchSubtreeAsync(
-        string parentId, string? parentPageId, int depth,
-        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    private async Task<List<ConfluencePage>> CollectChildrenAsync(string parentId, CancellationToken ct)
     {
-        // Collect children first to determine which pages have children
-        var childIds = new List<string>();
-        await foreach (var childSummary in _api.GetChildPagesAsync(parentId, ct))
+        var list = new List<ConfluencePage>();
+        await foreach (var child in _api.GetChildPagesAsync(parentId, ct))
         {
-            childIds.Add(childSummary.Id);
+            list.Add(child);
         }
+        return list;
+    }
 
-        foreach (var childId in childIds)
+    /// <summary>
+    /// Recursively traverses a pre-fetched child list, querying each node's children ONCE
+    /// instead of twice (eliminates redundant API calls on every internal node).
+    /// </summary>
+    private async Task CollectSubtreeAsync(
+        IReadOnlyList<ConfluencePage> children,
+        string parentPageId,
+        int depth,
+        List<(ConfluencePage? Summary, string PageId, string? ParentPageId, int Depth, bool HasChildren)> output,
+        CancellationToken ct)
+    {
+        foreach (var child in children)
         {
-            // Check if this child has its own children
-            var grandchildren = new List<string>();
-            await foreach (var gc in _api.GetChildPagesAsync(childId, ct))
-            {
-                grandchildren.Add(gc.Id);
-            }
+            ct.ThrowIfCancellationRequested();
+            var grandchildren = await CollectChildrenAsync(child.Id, ct);
             var hasChildren = grandchildren.Count > 0;
 
-            var enriched = await EnrichWithAttachmentsAsync(childId, ct);
-            if (enriched is not null)
-            {
-                yield return enriched with
-                {
-                    ParentPageId = parentPageId,
-                    Depth = depth,
-                    HasChildren = hasChildren
-                };
-            }
+            output.Add((child, child.Id, parentPageId, depth, hasChildren));
 
-            // Recursively fetch grandchildren
             if (hasChildren)
             {
-                await foreach (var grandchild in FetchSubtreeAsync(childId, childId, depth + 1, ct))
-                {
-                    yield return grandchild;
-                }
+                await CollectSubtreeAsync(grandchildren, child.Id, depth + 1, output, ct);
             }
         }
     }
 
-    /// <summary>Fetches full page content + attachment list for a given page ID.</summary>
+    /// <summary>
+    /// Fetches full page content (only if not already populated on <paramref name="summary"/>)
+    /// plus attachment list for a given page ID.
+    /// </summary>
     private async Task<ConfluencePageWithAttachments?> EnrichWithAttachmentsAsync(
-        string pageId, CancellationToken ct)
+        string pageId, ConfluencePage? summary, CancellationToken ct)
     {
-        var fullPage = await _api.GetPageByIdAsync(pageId, ct);
+        var fullPage = summary?.Body?.Storage?.Value is not null
+            ? summary
+            : await _api.GetPageByIdAsync(pageId, ct);
+
         if (fullPage is null) return null;
 
         var attachments = new List<ConfluenceAttachment>();

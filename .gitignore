@@ -62,6 +62,7 @@ site/
 # Local build/coverage artifacts
 build.warnings.log
 coverage.cobertura.xml
+coverage.json
 
 # Embedded Web UI build outputs & dependencies
 node_modules/
